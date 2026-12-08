@@ -10,8 +10,8 @@ public partial class StoreHud : CanvasLayer
     private Control _root = null!;
     private VBoxContainer _catalog = null!, _inspector = null!;
     private Label _reputation = null!;
-    private Label _cash = null!, _day = null!, _revenue = null!, _status = null!, _detail = null!, _mode = null!, _keeperStatus = null!;
-    private Button _open = null!, _undo = null!, _redo = null!, _fullscreen = null!;
+    private Label _cash = null!, _day = null!, _revenue = null!, _status = null!, _detail = null!;
+    private Button _open = null!, _fullscreen = null!, _morning = null!, _stop = null!;
     private readonly List<Control> _panels = [];
     private readonly List<Button> _speed = [];
     private static readonly float[] Speeds = [StoreGame.SlowSpeed, StoreGame.MediumSpeed, StoreGame.FastSpeed];
@@ -25,6 +25,7 @@ public partial class StoreHud : CanvasLayer
     private readonly Dictionary<Control, Button> _panelTabs = [];
     private readonly Dictionary<Control, Tween> _transitions = [];
     private int _lastSales = -1;
+    private int _lastMarketDay = -1;
     private float _lastSpeed = float.NaN;
     private static readonly Color Ink = new("182338"), Muted = new("535e71"), Paper = new("f5f5f8"), Accent = new("775824");
     public void Build(StoreGame game)
@@ -34,10 +35,10 @@ public partial class StoreHud : CanvasLayer
         _root.Theme = new Theme();
         _root.AddThemeFontSizeOverride("font_size", 17);
         var top = Panel(24, 20, -24, 100, true);
-        var row = new HBoxContainer(); row.AddThemeConstantOverride("separation", 9); top.AddChild(row);
-        var brand = new VBoxContainer { CustomMinimumSize = new(187, 0) }; row.AddChild(brand);
+        var row = new HBoxContainer(); row.AddThemeConstantOverride("separation", 5); top.AddChild(row);
+        var brand = new VBoxContainer { CustomMinimumSize = new(176, 0) }; row.AddChild(brand);
         brand.AddChild(Label("BOOMING STORE", 21)); brand.AddChild(_reputation = Label("Electronics · new business", 12, Muted));
-        row.AddChild(Stat("AVAILABLE CASH", out _cash)); row.AddChild(Stat("SESSION SALES", out _revenue)); var tradingDay = Stat("STORE CLOCK", out _day); tradingDay.CustomMinimumSize = new(168, 0); row.AddChild(tradingDay);
+        row.AddChild(Stat("AVAILABLE CASH", out _cash)); row.AddChild(Stat("SESSION SALES", out _revenue)); var tradingDay = Stat("STORE CLOCK", out _day); tradingDay.CustomMinimumSize = new(154, 0); row.AddChild(tradingDay);
         row.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
         var actions = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End, SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
         actions.AddThemeConstantOverride("separation", 3);
@@ -58,11 +59,15 @@ public partial class StoreHud : CanvasLayer
         actions.AddChild(Button("UI", ToggleChrome, "Tab · show only the top store bar"));
         actions.AddChild(Button("Staff", ShowStaff));
         actions.AddChild(_sales = Button("Rivals", ShowSalesOverview, "Compare product and brand sales across all three stores"));
+        actions.AddChild(_newsButton = Button("News", ShowNews, "Neighborhood news history"));
+        _newsButton.CustomMinimumSize = new(66, 34);
         actions.AddChild(Button("Overview", ShowStoreOverview, "Day, week and month · O"));
-        var gameMenu = Button("Game", ShowGameMenu, "Save F5 · Load F9 · New neighborhood shop"); gameMenu.CustomMinimumSize = new(72, 34); actions.AddChild(gameMenu);
+        var gameMenu = Button("Game", ShowGameMenu, "Skip to 7 AM · Save F5 · Load F9");
+        gameMenu.ClipText = false;
+        actions.AddChild(gameMenu);
         _open = Button("Open store  →", game.ToggleOpen); _open.CustomMinimumSize = new(132, 34); StyleButton(_open, true); actions.AddChild(_open);
 
-        var left = Panel(24, 120, 292, -242); _catalogPanel = (Control)left.GetParent();
+        var left = Panel(24, 120, 292, -90); _catalogPanel = (Control)left.GetParent();
         var library = new VBoxContainer(); library.AddThemeConstantOverride("separation", 10); left.AddChild(library);
         library.AddChild(PanelHeading("CATALOG", _catalogPanel));
         var tabs = new GridContainer { Columns = 2 }; tabs.AddThemeConstantOverride("h_separation", 6); tabs.AddThemeConstantOverride("v_separation", 6); library.AddChild(tabs);
@@ -88,17 +93,33 @@ public partial class StoreHud : CanvasLayer
             tab.OffsetBottom = tab.OffsetTop + tab.CustomMinimumSize.Y;
             _root.AddChild(tab); _panelTabs.Add(panel, tab);
         }
-        var keeperPanel = Panel(24, -224, 292, -122, false, false, true);
-        var keeperBox = new VBoxContainer(); keeperPanel.AddChild(keeperBox);
-        _keeperStatus = Label("Shopkeeper ready", 12); keeperBox.AddChild(_keeperStatus);
-        var keeperActions = new HBoxContainer(); keeperBox.AddChild(keeperActions);
-        keeperActions.AddChild(Button("Follow F", game.Camera.ToggleFollow));
-        keeperActions.AddChild(Button("Stop", game.Keeper.Cancel, "Finish the current customer or delivery, then stop. C resumes checkout."));
-        var message = Panel(300, -185, -300, -127, true, false, true);
-        var messages = new HBoxContainer(); message.AddChild(messages);
-        var status = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        messages.AddChild(status);
-        _status = Label("", 15); _detail = Label("", 12, Muted); status.AddChild(_status); status.AddChild(_detail);
+        BuildBottomBar();
+        BuildNewsAlert();
+        UpdatePanels(false); RefreshCatalog(); RefreshInspector(); RefreshStats();
+    }
+
+    private void BuildBottomBar()
+    {
+        var bottom = Panel(24, -76, -24, -18, true, false, true);
+        bottom.GetParent().Name = "BottomBar";
+        bottom.AddThemeConstantOverride("margin_top", 4);
+        bottom.AddThemeConstantOverride("margin_bottom", 4);
+        var bar = new HBoxContainer(); bar.AddThemeConstantOverride("separation", 12); bottom.AddChild(bar);
+        var actions = new HBoxContainer { SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
+        bar.AddChild(actions);
+        actions.AddChild(BuildTools());
+        actions.AddChild(_stop = Button("Stop", _game.Keeper.Cancel));
+        _morning = Button("Skip to 7 AM", () => _game.SkipToMorning());
+        actions.AddChild(_morning);
+
+        var messages = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
+        messages.AddThemeConstantOverride("separation", 0);
+        bar.AddChild(messages);
+        _status = Label("", 15);
+        _detail = Label("", 12, Muted);
+        messages.AddChild(_status);
+        messages.AddChild(_detail);
+
         _customerAlert = Button("", () =>
         {
             if (_alertedShopper == null) return;
@@ -109,22 +130,44 @@ public partial class StoreHud : CanvasLayer
         _customerAlert.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
         _customerAlert.AddThemeStyleboxOverride("normal", Box(new("f5e7ca")));
         _customerAlert.AddThemeStyleboxOverride("hover", Box(new("efd9ac")));
-        messages.AddChild(_customerAlert);
-        var bottom = Panel(24, -114, -24, -43, true, false, true);
-        var tools = new HBoxContainer(); tools.AddThemeConstantOverride("separation", 7); bottom.AddChild(tools);
-        _mode = Label("DESIGN STUDIO", 12, Accent); _mode.CustomMinimumSize = new(130, 0); _mode.VerticalAlignment = VerticalAlignment.Center; tools.AddChild(_mode);
-        tools.AddChild(Button("Select", () => game.SetTool("select"), "Click an object to inspect it"));
-        tools.AddChild(Button("Walls", () => game.SetTool("wall"), "Drag along the floor to draw walls"));
-        tools.AddChild(Button("Windows", () => game.SetTool("window")));
-        tools.AddChild(Button("Doors", () => game.SetTool("door")));
-        tools.AddChild(Button("Floors", () => game.SetFloor((game.FloorStyle + 1) % 3), "Click to cycle Smoked oak / Pearl marble / Noir marble. Then click floor tiles."));
-        tools.AddChild(Button("Erase wall", () => game.SetTool("erase")));
-        tools.AddChild(Button("Cutaway", game.ToggleWalls));
-        _undo = Button("Undo", game.Undo, "Ctrl+Z"); _redo = Button("Redo", game.Redo, "Ctrl+Y"); tools.AddChild(_undo); tools.AddChild(_redo);
-        tools.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
-        var footer = Label("Floor: walk · Empty spot: stock · IJKL: move · Arrows: camera · F: follow · C: checkout · F11: full screen · M: mute · WASD: pan · Tab: UI · B: shelf deck · Space: pause", 12, new("35493c"));
-        footer.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.BottomWide); footer.OffsetTop = -32; footer.OffsetBottom = -10; footer.HorizontalAlignment = HorizontalAlignment.Center; _root.AddChild(footer);
-        UpdatePanels(false); RefreshCatalog(); RefreshInspector(); RefreshStats();
+        bar.AddChild(_customerAlert);
+    }
+
+    private Button BuildTools()
+    {
+        var menu = new PopupMenu { Name = "BuildTools" };
+        _root.AddChild(menu);
+        menu.AddThemeStyleboxOverride("panel", Box(Paper, 9, true));
+        menu.AddThemeStyleboxOverride("hover", Box(new("d2dcec")));
+        menu.AddThemeColorOverride("font_color", Ink);
+        menu.AddThemeColorOverride("font_hover_color", Ink);
+        menu.AddThemeColorOverride("font_disabled_color", new("818998"));
+        menu.AddThemeFontSizeOverride("font_size", 15);
+        (string Label, Action Select, Func<bool>? Enabled)[] tools =
+        [
+            ("Select · Esc", () => _game.SetTool("select"), null),
+            ("Cutaway walls", _game.ToggleWalls, null),
+            ("Draw walls", () => _game.SetTool("wall"), () => _game.Editing),
+            ("Add windows", () => _game.SetTool("window"), () => _game.Editing),
+            ("Add doors", () => _game.SetTool("door"), () => _game.Editing),
+            ("Erase wall", () => _game.SetTool("erase"), () => _game.Editing),
+            (StoreGame.FloorNames[0] + " floor", () => _game.SetFloor(0), () => _game.Editing),
+            (StoreGame.FloorNames[1] + " floor", () => _game.SetFloor(1), () => _game.Editing),
+            (StoreGame.FloorNames[2] + " floor", () => _game.SetFloor(2), () => _game.Editing),
+            ("Undo · Ctrl+Z", _game.Undo, () => _game.CanUndo),
+            ("Redo · Ctrl+Y", _game.Redo, () => _game.CanRedo)
+        ];
+        foreach (var tool in tools) menu.AddItem(tool.Label);
+        var button = Button("Build", null, "Walls, floors, cutaway and edit history");
+        button.Pressed += () =>
+        {
+            for (var i = 0; i < tools.Length; i++) menu.SetItemDisabled(i, tools[i].Enabled?.Invoke() == false);
+            var origin = (Vector2I)button.GetScreenTransform().Origin;
+            var top = Math.Max(0, origin.Y - 350);
+            menu.Popup(new Rect2I(origin.X, top, 194, 350));
+        };
+        menu.IndexPressed += index => tools[index].Select();
+        return button;
     }
     public bool Compact { get; private set; }
     public void ToggleChrome()
@@ -145,9 +188,10 @@ public partial class StoreHud : CanvasLayer
     }
     private void UpdatePanels(bool animate = true)
     {
+        if (Compact) _newsAlert.Hide();
         foreach (var control in _root.GetChildren().OfType<Control>())
         {
-            if (control == _panels[0]) continue;
+            if (control == _panels[0] || control == _newsAlert) continue;
             var tab = _panelTabs.FirstOrDefault(pair => pair.Value == control).Key;
             var visible = !Compact && (tab == null ? !_collapsed.Contains(control) : _collapsed.Contains(tab));
             if (_transitions.Remove(control, out var previous)) previous.Kill();
@@ -180,6 +224,9 @@ public partial class StoreHud : CanvasLayer
         var popup = new AcceptDialog { Title = "Your store", OkButtonText = "Done" }; _root.AddChild(popup);
         var box = new VBoxContainer(); box.AddThemeConstantOverride("separation", 10); popup.AddChild(box);
         var note = Wrap("Save includes the clock, payroll, employee shifts, prices, market history, shelves and stock. Unpaid basket items return to stock on load. Autosave runs each active real minute and at closing."); note.AddThemeColorOverride("font_color", Paper); box.AddChild(note);
+        var morning = Button("Skip to 7 AM · N", () => { if (_game.SkipToMorning()) popup.QueueFree(); });
+        UpdateMorningButton(morning);
+        box.AddChild(morning);
         box.AddChild(Button("Audio settings · M to mute", () => { popup.Hide(); popup.QueueFree(); ShowAudioSettings(); }));
         box.AddChild(Button("Save game · F5", () => { _game.Save(); popup.QueueFree(); }));
         void Confirm(string title, string text, Action action)
@@ -203,7 +250,7 @@ public partial class StoreHud : CanvasLayer
             }
             archives.Confirmed += () => archives.QueueFree(); archives.Canceled += () => archives.QueueFree(); archives.PopupCentered(new(480, 350));
         }));
-        popup.Confirmed += () => popup.QueueFree(); popup.Canceled += () => popup.QueueFree(); popup.PopupCentered(new(480, 435));
+        popup.Confirmed += () => popup.QueueFree(); popup.Canceled += () => popup.QueueFree(); popup.PopupCentered(new(480, 478));
     }
     internal void ShowStaff()
     {
@@ -312,15 +359,15 @@ public partial class StoreHud : CanvasLayer
         button.AddThemeColorOverride("font_hover_color", active ? Paper : Ink);
         button.AddThemeColorOverride("font_disabled_color", new("a4aaa0"));
     }
-    private static Button Button(string text, Action action, string tooltip = "")
+    private static Button Button(string text, Action? action, string tooltip = "")
     {
         var b = new Button { Text = text, TooltipText = tooltip, FocusMode = Control.FocusModeEnum.None, MouseDefaultCursorShape = Control.CursorShape.PointingHand,
             ClipText = true, CustomMinimumSize = new(text.Length <= 12 ? text.Length * 8 + 28 : 0, 34) };
-        b.AddThemeFontSizeOverride("font_size", 14); StyleButton(b); b.Pressed += action; return b;
+        b.AddThemeFontSizeOverride("font_size", 14); StyleButton(b); if (action != null) b.Pressed += action; return b;
     }
     private static VBoxContainer Stat(string heading, out Label value)
     {
-        var v = new VBoxContainer { CustomMinimumSize = new(124, 0) }; v.AddChild(Label(heading, 11, Muted)); value = Label("", 23); v.AddChild(value); return v;
+        var v = new VBoxContainer { CustomMinimumSize = new(110, 0) }; v.AddChild(Label(heading, 11, Muted)); value = Label("", 23); v.AddChild(value); return v;
     }
     public bool IsOverUi()
     {
@@ -451,10 +498,10 @@ public partial class StoreHud : CanvasLayer
         priceEdit.AddThemeStyleboxOverride("normal", Box(new("ffffff")));
         priceEdit.AddThemeColorOverride("font_color", Ink);
         var set = Button("Set", () => ApplyPrice(priceEdit.Text)); set.Disabled = item.Used; priceRow.AddChild(set);
-        if (NeighborhoodMarket.RivalPrice(item.Product, _game.State.WorldHours) != null && !item.Used)
+        if (NeighborhoodMarket.RivalPrice(_game.State, item.Product) != null && !item.Used)
             _inspector.AddChild(Button("Price 5% below rival", () =>
             {
-                if (NeighborhoodMarket.RivalPrice(item.Product, _game.State.WorldHours) is { } rival)
+                if (NeighborhoodMarket.RivalPrice(_game.State, item.Product) is { } rival)
                     _game.SetPrice(NeighborhoodMarket.RoundMoney(rival * .95m));
             }));
         _inspector.AddChild(Button("Compare prices", () => ShowProductInfo(item.Product)));
@@ -508,28 +555,46 @@ public partial class StoreHud : CanvasLayer
         _customerAlert.TooltipText = _alertedShopper.ConcernDetail;
     }
 
+    private void UpdateMorningButton(Button button)
+    {
+        var blocked = _game.MorningSkipBlocked;
+        button.Disabled = blocked != null;
+        button.TooltipText = blocked ?? "Advance to the next 7 AM and save · N";
+    }
+
     public void RefreshStats()
     {
         if (_cash == null) return;
+        RefreshNews();
         if (_game.SelectedShopper is { } shopper) RefreshCustomer(shopper);
         _sales.Visible = _game.State.Market != null;
         _refreshMarketDialog?.Invoke();
         _refreshStoreOverview?.Invoke();
         var sales = _game.State.Sales;
+        var marketDay = StoreClock.CalendarDay(_game.State);
+        if (marketDay != _lastMarketDay)
+        {
+            var changed = _lastMarketDay >= 0;
+            _lastMarketDay = marketDay;
+            if (changed && _game.State.Market != null && _game.Selected != null && _root.GetViewport().GuiGetFocusOwner() is not LineEdit)
+                RefreshInspector();
+        }
         if (sales != _lastSales) { _lastSales = sales; RefreshCatalog(); }
         _fullscreen.Text = _game.Preferences.Fullscreen ? "Windowed" : "Fullscreen";
-        _keeperStatus.Text = _game.Keeper.Status; _keeperStatus.TooltipText = _game.Keeper.Status;
+        _stop.TooltipText = _game.Keeper.Status + "\nFinish the current customer or delivery, then stop. C resumes checkout.";
         _cash.Text = $"${_game.State.Cash:N0}"; _revenue.Text = $"${_game.State.DayRevenue:N0}";
         _day.Text = $"D{1 + StoreClock.CalendarDay(_game.State):00} {(_game.Open ? "OPEN" : "CLOSED")}  {StoreClock.Time(_game.State)}";
         _reputation.Text = $"Happy reputation · {StoreClock.Reputation(_game.State):P0}";
         var store = _game.State;
         _cash.TooltipText = $"Wages owed ${store.WagesPayable:N2} · rent owed ${store.RentPayable:N2} · training ${store.TrainingExpense:N2}\nSee Overview for profit and cash flow.";
         _open.Text = _game.Open ? "Close store" : _game.CanOpen ? "Open store  →" : "Finishing up…"; _open.Disabled = !_game.Open && !_game.CanOpen;
-        _undo.Disabled = !_game.CanUndo; _redo.Disabled = !_game.CanRedo;
-        _status.Text = _game.Status; _detail.Text = _game.StatusDetail;
+        _morning.Visible = !_game.Open;
+        UpdateMorningButton(_morning);
+        _status.Text = _game.Status;
+        _detail.Text = _game.StatusDetail;
+        _detail.Visible = _detail.Text.Length > 0;
+        _detail.TooltipText = _status.TooltipText = _game.Status + (_detail.Visible ? "\n" + _detail.Text : "");
         UpdateCustomerAlert();
-        _status.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis; _detail.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-        _mode.Text = _game.Open ? $"TRADING · {_game.Shoppers.Count} GUESTS" : _game.Tool == "floor" ? new[] { "SMOKED OAK", "PEARL MARBLE", "NOIR MARBLE" }[_game.FloorStyle] : "DESIGN STUDIO";
         if (_lastSpeed != _game.Speed)
         {
             for (var i = 0; i < _speed.Count; i++) StyleButton(_speed[i], _game.Speed == Speeds[i]);

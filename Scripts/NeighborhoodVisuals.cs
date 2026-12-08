@@ -67,9 +67,9 @@ internal static class NeighborhoodVisuals
                 Box(building, "DisplayTop", new(.78f, .063f, 1.44f), new(px, .76f, pz), trim);
             }
             var item = new StoreItem { Kind = product.Id, X = px, Y = onTable ? .80f : 0, Z = pz, Color = 2 + row, Rotation = rotation };
-            visuals.Item(building, item);
+            var merchandise = visuals.Item(building, item);
             var approach = new Vector3(column * (i <= 1 && !tech ? 2.25f : 2.43f), 0, pz);
-            displays.Add(new(product, approach, item.Position + Vector3.Up * .4f));
+            displays.Add(new(product, approach, item.Position + Vector3.Up * .4f, merchandise));
         }
         if (!tech)
         {

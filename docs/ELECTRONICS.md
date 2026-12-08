@@ -14,6 +14,8 @@ Layout changes need a closed shop with no customers or active deliveries. Neighb
 
 The continuous 24-hour clock begins at 09:00. One store hour is 120 active simulation seconds. Slow (0.6×) is the default and gives you 3 minutes 20 seconds per store hour. Medium (1×) takes 2 minutes and Fast (2×) takes 1 minute. Choose any pace using the three arrows in the top bar or 4/5/6. Space resumes the last selected pace after a pause. Time advances while running, including closed hours. Pause stops it. No clock time or wages accrue while the application is closed.
 
+Select **Skip to 7 AM** from the bottom bar or Game menu, or press **N**, after closing, clearing customers, clocking out staff and finishing any owner restock. This advances to the next 07:00 and saves, with the doors still closed and the same pause or speed setting. Passing midnight applies the usual $300 rent. The rival showrooms open at 09:00 and keep their settled sales history.
+
 Morning traffic is lighter; afternoons and evenings are busiest. Overnight, 22:00–06:00, demand is roughly one fifteenth of evening demand at the same reputation. At most three customers visit the neighborhood shop at once. Older stores can have up to six. Entrance clearance prevents bursts. Reputation uses the last 20 departures: Happy contributes 1, Neutral 0.5, Disappointed 0; a new store starts at 50%. All-happy reputation has three times the arrival demand of all-disappointed reputation at the same hour.
 
 Roughly 86% of visitors plan one item, 12% up to two, and 2% up to three. Availability and buying decisions may shorten a basket. Displays empty immediately at pickup; each unpaid basket is independent of replacements. One checkout settles the basket at its agreed line-item prices. Units sold and transactions are separate totals.
@@ -22,7 +24,7 @@ Customer morale uses real active queue seconds, independent of game speed. The b
 
 ## Showroom finishes and lighting
 
-Warm plaster, navy lower walls and champagne trim frame the showroom. Choose smoked oak, pearl marble or noir marble with Floors. Existing floor indices still load. The ten finish swatches include Midnight, Petrol, Garnet and Champagne. The showroom uses the existing high-resolution material maps with mipmaps and world-aligned floor mapping so the grain and veining continue across tiles. The store clock shifts daylight through warmer afternoon tones and cooler night fill while the interior lights stay on.
+Warm plaster, navy lower walls and champagne trim frame the showroom. Choose smoked oak, pearl marble or noir marble from the **Build** menu. Existing floor indices still load. The ten finish swatches include Midnight, Petrol, Garnet and Champagne. The showroom uses the existing high-resolution material maps with mipmaps and world-aligned floor mapping so the grain and veining continue across tiles. The store clock shifts daylight through warmer afternoon tones and cooler night fill while the interior lights stay on.
 
 ## Two checkout registers
 

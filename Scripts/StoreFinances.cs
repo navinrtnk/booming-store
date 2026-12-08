@@ -70,6 +70,7 @@ public sealed class FinanceTotals
     public decimal Rent { get; set; }
     public decimal RentPaid { get; set; }
     public decimal Training { get; set; }
+    public decimal Recruitment { get; set; }
     public decimal Build { get; set; }
     public decimal Merchandise { get; set; }
     public decimal Restocking { get; set; }
@@ -78,15 +79,15 @@ public sealed class FinanceTotals
     public decimal StockRecoveries { get; set; }
     public decimal StockWriteOff { get; set; }
     [JsonIgnore] public decimal GrossProfit => Revenue - CostOfSales;
-    [JsonIgnore] public decimal NetProfit => GrossProfit - Wages - Rent - Training - Build + FixtureRecoveries - StockWriteOff;
-    [JsonIgnore] public decimal CashFlow => Revenue - WagesPaid - RentPaid - Training - Restocking + RestockRefunds + LayoutCashFlow;
+    [JsonIgnore] public decimal NetProfit => GrossProfit - Wages - Rent - Training - Recruitment - Build + FixtureRecoveries - StockWriteOff;
+    [JsonIgnore] public decimal CashFlow => Revenue - WagesPaid - RentPaid - Training - Recruitment - Restocking + RestockRefunds + LayoutCashFlow;
     [JsonIgnore] internal decimal LayoutCashFlow => FixtureRecoveries + StockRecoveries - Build - Merchandise;
     [JsonIgnore] internal bool Empty => Transactions == 0 && Units == 0 && Revenue == 0 && CostOfSales == 0 && Wages == 0 &&
-        WagesPaid == 0 && Rent == 0 && RentPaid == 0 && Training == 0 && Build == 0 && Merchandise == 0 && Restocking == 0 && RestockRefunds == 0 &&
+        WagesPaid == 0 && Rent == 0 && RentPaid == 0 && Training == 0 && Recruitment == 0 && Build == 0 && Merchandise == 0 && Restocking == 0 && RestockRefunds == 0 &&
         FixtureRecoveries == 0 && StockRecoveries == 0 && StockWriteOff == 0;
     [JsonIgnore] internal bool Valid => Transactions >= 0 && Units >= Transactions && Units <= int.MaxValue &&
         ValidMoney(Revenue) && ValidMoney(CostOfSales) && ValidMoney(Wages) && ValidMoney(WagesPaid) &&
-        ValidMoney(Rent) && ValidMoney(RentPaid) && ValidMoney(Training) && ValidMoney(Build) && ValidMoney(Merchandise) && ValidMoney(Restocking) &&
+        ValidMoney(Rent) && ValidMoney(RentPaid) && ValidMoney(Training) && ValidMoney(Recruitment) && ValidMoney(Build) && ValidMoney(Merchandise) && ValidMoney(Restocking) &&
         ValidMoney(RestockRefunds) && ValidMoney(FixtureRecoveries) && ValidMoney(StockRecoveries) && ValidMoney(StockWriteOff);
     private static bool ValidMoney(decimal amount) => amount is >= 0 and <= 1_000_000_000_000m;
 
@@ -101,6 +102,7 @@ public sealed class FinanceTotals
         Rent += row.Rent;
         RentPaid += row.RentPaid;
         Training += row.Training;
+        Recruitment += row.Recruitment;
         Build += row.Build;
         Merchandise += row.Merchandise;
         Restocking += row.Restocking;

@@ -24,15 +24,13 @@ public partial class StoreHud
         void Refresh()
         {
             if (_game.State.Market is not { } market) { popup.QueueFree(); return; }
-            var hour = _game.State.WorldHours;
-            var offer = NeighborhoodMarket.RivalPrice(product, hour);
+            var offer = NeighborhoodMarket.RivalPrice(market, product);
             Clear(listings);
             foreach (var rival in Rivals)
             {
-                var soldHere = NeighborhoodMarket.Seller(product) == rival;
+                var soldHere = NeighborhoodMarket.Seller(product) == rival && offer != null;
                 var price = soldHere && offer is { } shelfPrice ? $"${shelfPrice:N2}" : "Not listed";
-                var costs = soldHere ? $" · their cost ${NeighborhoodMarket.RivalCost(product):N2}" : "";
-                listings.AddChild(MarketCard($"{NeighborhoodMarket.Name(rival)}   {price}{costs}", 15));
+                listings.AddChild(MarketCard($"{NeighborhoodMarket.Name(rival)}   {price}", 15));
             }
             var supplierQuote = NeighborhoodMarket.Quote(_game.State, product);
             quote.Text = $"Your next unit   ${supplierQuote:N2}  ({NeighborhoodMarket.SupplierRate(market, product):P0} of ${product.Price:N2} retail)";
@@ -40,7 +38,7 @@ public partial class StoreHud
             {
                 var target = NeighborhoodMarket.RoundMoney(rivalPrice * .95m);
                 var margin = target - supplierQuote;
-                suggestion.Text = $"Price 5% below rival at ${target:N2} · ${Math.Abs(margin):N2} {(margin >= 0 ? "gross profit" : "loss")} on the next unit. Rival prices update every four store hours.";
+                suggestion.Text = $"Price 5% below rival at ${target:N2} · ${Math.Abs(margin):N2} {(margin >= 0 ? "gross profit" : "loss")} on the next unit.";
             }
             else suggestion.Text = "Neither rival stocks this model. Your price is compared with the suggested retail price.";
             if (market.LeadingModels.Contains(product.Id)) suggestion.Text += "\nModel sales lead earned a 3-point supplier discount.";
@@ -142,10 +140,10 @@ public partial class StoreHud
         return card;
     }
 
-    private static VBoxContainer ReportPage(TabContainer tabs, string title)
+    private static VBoxContainer ReportPage(Control parent, string title)
     {
-        var scroll = new ScrollContainer { Name = title, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
-        tabs.AddChild(scroll);
+        var scroll = new ScrollContainer { Name = title, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        parent.AddChild(scroll);
         var rows = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         rows.AddThemeConstantOverride("separation", 3);
         scroll.AddChild(rows);

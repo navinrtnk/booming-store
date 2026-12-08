@@ -80,9 +80,9 @@ public sealed class StoreTrading(StoreState state)
         _discountedCarts.Remove(buyer);
         var receipt = new CheckoutReceipt(cart.Select(u => u.Receipt).ToArray());
         var cost = receipt.Cost;
-        if (state.Market is { } market)
+        if (state.Market != null)
             foreach (var line in receipt.Lines)
-                NeighborhoodMarket.RecordSale(market, line.Item.Product);
+                NeighborhoodMarket.RecordPlayerCheckout(state, line.Item.Product);
         state.Cash += receipt.Price; state.Revenue += receipt.Price; state.DayRevenue += receipt.Price;
         state.CostOfSales += cost; state.DayCost += cost; state.Sales += cart.Count; state.DaySales += cart.Count; state.Transactions++;
         var today = state.RecordToday();

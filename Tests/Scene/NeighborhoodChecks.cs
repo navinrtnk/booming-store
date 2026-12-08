@@ -33,6 +33,19 @@ internal static class NeighborhoodChecks
         check(showrooms.All(shop => shop.ActiveVisitors == 0 && shop.ActiveStaff == 0), "Closed rivals should let the last shoppers finish and then clear the floor.");
         check(state.Market.RecordedTrade.Values.Sum(trade => trade.Transactions) >= savedSales, "Closing erased rival receipts.");
         state.WorldHours = previousHour;
+        for (var i = 0; i < 500 && showrooms.Any(shop => shop.ActiveVisitors == 0); i++) await frame();
+        savedSales = state.Market.RecordedTrade.Values.Sum(trade => trade.Transactions);
+        var cash = state.Cash;
+        check(showrooms.All(shop => shop.ActiveVisitors > 0) && game.SkipToMorning() &&
+            showrooms.All(shop => shop.ActiveVisitors == 0 && shop.ActiveStaff == 0) &&
+            state.Market.RecordedTrade.Values.Sum(trade => trade.Transactions) >= savedSales,
+            "Skipping to morning must clear transient rival visits and retain settled receipts.");
+        game.NewStore();
+        if (StorePersistence.Load(game.SavePath).State is not { } morningSave) throw new InvalidOperationException("Missing morning save.");
+        check(morningSave.Cash == cash - BuildingRent.DailyRate && morningSave.WorldHours == 31, "The rival scenario did not save at 7 AM.");
+        state = game.State;
+        state.WorldHours = previousHour;
+        table = state.StarterTable;
         game.SetSpeed(StoreGame.SlowSpeed);
         game.Hud.ShowProductInfo(Catalog.Get("tv43"));
         check(game.Hud.FindChildren("*", "AcceptDialog", true, false).OfType<AcceptDialog>().Any(window => window.Title.Contains("43-inch")),
@@ -52,12 +65,25 @@ internal static class NeighborhoodChecks
         state.Cash -= item.UnitCost;
         game.Rebuild();
         game.Select(item);
-        var offer = NeighborhoodMarket.RivalPrice(tv, state.WorldHours)!.Value;
+        var offer = NeighborhoodMarket.RivalPrice(state.Market!, tv)!.Value;
         var targetPrice = NeighborhoodMarket.RoundMoney(offer * .95m);
         game.SetPrice(targetPrice);
         check(item.Price == targetPrice && item.Price > item.UnitCost, "The starter price should support a profitable undercut.");
+        var alert = (Control)game.Hud.FindChild("MarketNewsAlert", true, false);
+        NeighborhoodMarket.RecordPriceChoice(state, tv, wonByPlayer: true);
+        game.Hud.RefreshStats();
+        check(alert.Visible && alert.Modulate.A < .5f, "The neighborhood alert should slide in from a faded state.");
+        for (var i = 0; i < 60 && alert.Modulate.A < .95f; i++) await frame();
+        check(alert.Visible && alert.Modulate.A >= .95f, $"The neighborhood alert did not animate in. Visible={alert.Visible}, alpha={alert.Modulate.A:F2}");
+        game.Hud.ShowNews();
+        await frame();
+        check(game.Hud.FindChild("NewsHistory", true, false)?.FindChildren("*", "Label", true, false)
+            .OfType<Label>().Any(label => label.Text.Contains("better price")) == true, "News history did not show the shopper alert.");
+        foreach (var dialog in game.Hud.FindChildren("*", "AcceptDialog", true, false)) dialog.QueueFree();
+        await frame();
         game.ToggleOpen();
         check(game.Open, "The starter shop could not open with one TV and only a table.");
+        check(!game.SkipToMorning(), "An open store must not be able to skip to morning.");
         var layoutRevision = game.Navigation.Revision;
         game.Keeper.ServeCheckout(table);
         game.SetSpeed(4);
@@ -84,6 +110,7 @@ internal static class NeighborhoodChecks
         check(game.Save(false), "The neighborhood store did not save.");
         var restored = StorePersistence.Load(game.SavePath).State;
         check(restored?.Market?.RecordedTrade.Count == 2, "Rival receipts were lost when saving.");
+        check(restored?.Market?.News.Any(news => news.Kind == MarketNewsKind.ShopperWon) == true, "News history was lost when saving.");
         var report = restored!.Finances.Sum(ReportDates.For(StoreClock.CalendarDay(restored), ReportPeriod.Day));
         check(report.Transactions == 1 && report.Units == 1 && report.Revenue == state.Revenue &&
             report.CostOfSales == state.CostOfSales && report.Restocking == item.UnitCost,
@@ -91,6 +118,14 @@ internal static class NeighborhoodChecks
         check(restored?.Market?.OwnerSales.GetValueOrDefault(tv.Id) == 1 && restored?.Items.Single(i => i.Kind == tv.Id).UnitCost == item.UnitCost,
             "Market units and settled stock cost did not survive saving.");
         await ShopperServiceChecks.Run(game, check, frame);
+        var remaining = game.Shoppers.FirstOrDefault();
+        if (remaining == null)
+        {
+            remaining = new Shopper(); game.AddChild(remaining); remaining.Build(game, 1); game.Shoppers.Add(remaining);
+        }
+        if (game.Open) game.ToggleOpen();
+        check(!game.SkipToMorning() && game.MorningSkipBlocked!.Contains("customers"),
+            "Closing the shop must not skip time while a customer is still inside.");
         game.NewReviewStore();
         game.SetSpeed(StoreGame.SlowSpeed);
         await frame();

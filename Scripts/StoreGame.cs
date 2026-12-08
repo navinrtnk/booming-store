@@ -45,6 +45,7 @@ public partial class StoreGame : Node3D
     public void CycleShelfLevel() { ShelfLevel = (ShelfLevel + 1) % 3; _previewState = null; Notify($"Shelf deck {ShelfLevel + 1}", "B cycles lower / middle / upper decks while placing merchandise."); }
     public int PaintColor { get; private set; }
     public int FloorStyle { get; private set; }
+    internal static readonly string[] FloorNames = ["Smoked oak", "Pearl marble", "Noir marble"];
     public StoreItem? Selected { get; private set; }
     public Shopper? SelectedShopper { get; private set; }
     public StoreItem? Checkout => State.Items.FirstOrDefault(i => i.Kind == "checkout" && !i.ForSale) ?? State.StarterTable;
@@ -277,16 +278,19 @@ public partial class StoreGame : Node3D
     public override void _Process(double delta)
     {
         if (Speed > 0) { _autosaveSeconds += delta; if (_autosaveSeconds >= 60) { _autosaveSeconds = 0; Save(false); } }
-        if (Speed > 0) State.WorldHours += Math.Min(delta, .1) * Speed / StoreClock.SecondsPerHour;
+        if (Speed > 0)
+        {
+            var previousHour = State.WorldHours;
+            State.WorldHours += Math.Min(delta, .1) * Speed / StoreClock.SecondsPerHour;
+            NeighborhoodMarket.AdvanceRivals(State, previousHour);
+            if (Open) NeighborhoodMarket.ObserveCompetition(State);
+        }
         Visuals.UpdateLighting(StoreClock.Hour(State));
         ProcessReturns(); Staff.Tick((float)Math.Min(delta, .1) * Speed);
         if (Speed > 0)
         {
-            var bills = BuildingRent.BillCompletedDays(State);
-            BuildingRent.PayArrears(State);
-            if (bills > 0) Notify($"Rent · ${BuildingRent.DailyRate * bills:N0}", State.RentPayable > 0
-                ? $"${State.RentPayable:N2} outstanding. Rent is paid when cash becomes available."
-                : "Daily building rent paid. See Overview for the breakdown.");
+            var bills = CollectRent();
+            if (bills > 0) Notify($"Rent · ${BuildingRent.DailyRate * bills:N0}", RentStatus());
         }
         Camera.OverUi = Hud.IsOverUi();
         if (_floorGrid != (Tool != "select" && Editing))
@@ -344,6 +348,7 @@ public partial class StoreGame : Node3D
                 case Key.Key3: Camera.SetView(3); return;
                 case Key.F: Camera.ToggleFollow(); return;
                 case Key.C: Keeper.ServeCheckout(); return;
+                case Key.N: SkipToMorning(); return;
                 case Key.O: Hud.ShowStoreOverview(); return;
                 case Key.I or Key.J or Key.K or Key.L: Keeper.MoveFromKey(k.Keycode); return;
                 case Key.F5: Save(); return;
@@ -435,7 +440,7 @@ public partial class StoreGame : Node3D
         if (tool != "select") { Selected = null; SelectedShopper = null; }
         Hud.RefreshInspector();
         Notify(tool switch { "wall" => "Drag to draw walls · $25 per metre", "window" => "Drag to add windows · $45 per metre",
-            "door" => "Drag to add doorways · $35 per metre", "floor" => "Click a floor tile to change its finish · $8", "erase" => "Click near a wall to remove it", _ => "Select an object to make it yours." });
+            "door" => "Drag to add doorways · $35 per metre", "floor" => $"{FloorNames[FloorStyle]} · Click a tile to apply for $8", "erase" => "Click near a wall to remove it", _ => "Select an object to make it yours." });
     }
     public void CancelTool()
     {
@@ -658,6 +663,45 @@ public partial class StoreGame : Node3D
         State.KeeperX = keeperPosition.X; State.KeeperZ = keeperPosition.Z;
         _trading = new(State); Selected = null; CancelTool(); Rebuild(); Keeper.BindState(); Staff.Bind(); Notify(redo ? "Redid last edit" : "Undid last edit");
     }
+    public string? MorningSkipBlocked => Open ? "Close the store first." :
+        !CanOpen || _closing ? "Wait for the last customers to leave." :
+        State.Employees.Any(employee => employee.Summoned) ? "Clock out all staff from the Staff menu." :
+        Keeper.Busy ? "Let the owner finish restocking." :
+        StoreClock.AtMorningOpening(State) ? "It's already 7:00 AM." : null;
+
+    public bool SkipToMorning()
+    {
+        if (MorningSkipBlocked is { } blocked)
+        {
+            Notify(blocked);
+            return false;
+        }
+
+        var previousHour = State.WorldHours;
+        State.WorldHours = StoreClock.NextMorning(State);
+        NeighborhoodMarket.AdvanceRivals(State, previousHour, simulateSkippedHours: true);
+        foreach (var building in _district.GetChildren())
+            foreach (var showroom in building.GetChildren().OfType<RivalShowroom>()) showroom.ResetAfterTimeSkip();
+        Visuals.UpdateLighting(StoreClock.Hour(State));
+        var bills = CollectRent();
+        _autosaveSeconds = 0;
+        if (Save(false)) Notify($"Day {1 + StoreClock.CalendarDay(State)} · 7:00 AM",
+            bills > 0 ? RentStatus() : "The store is ready to open.");
+        Hud.RefreshInspector();
+        return true;
+    }
+
+    private int CollectRent()
+    {
+        var bills = BuildingRent.BillCompletedDays(State);
+        BuildingRent.PayArrears(State);
+        return bills;
+    }
+
+    private string RentStatus() => State.RentPayable > 0
+        ? $"${State.RentPayable:N2} outstanding. Rent is paid when cash becomes available."
+        : "Daily building rent paid. See Overview for the breakdown.";
+
     public void ToggleOpen()
     {
         if (Open)
@@ -770,7 +814,7 @@ public partial class StoreGame : Node3D
     private double _appeal = 1;
     private double MarketAppeal()
     {
-        if (State.Market == null) return 1;
+        if (State.Market is not { } market) return 1;
         var minute = (long)(State.WorldHours * 60);
         if (minute == _appealMinute) return _appeal;
         _appealMinute = minute;
@@ -778,7 +822,7 @@ public partial class StoreGame : Node3D
         foreach (var item in State.Items)
         {
             if (!item.ForSale || item.Stock == 0) continue;
-            var offer = NeighborhoodMarket.RivalPrice(item.Product, State.WorldHours);
+            var offer = NeighborhoodMarket.RivalPrice(market, item.Product);
             if (offer == null) best = Math.Max(best, 1.05);
             else if (item.Price <= offer) best = Math.Max(best, 1 + (double)Math.Min(.25m, 1 - item.Price / offer.Value));
         }

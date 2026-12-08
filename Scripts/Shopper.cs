@@ -342,8 +342,7 @@ public partial class Shopper : PersonActor
         _timer = ReconsiderSeconds;
     }
 
-    internal decimal? ComparisonPrice(StoreItem item) => _game.State.Market == null ? null :
-        NeighborhoodMarket.RivalPrice(item.Product, _game.State.WorldHours);
+    internal decimal? ComparisonPrice(StoreItem item) => NeighborhoodMarket.RivalPrice(_game.State, item.Product);
 
     private bool WantsToBuy(StoreItem item) => _decisionRoll < PurchaseChance(item);
 
@@ -377,7 +376,12 @@ public partial class Shopper : PersonActor
 
     private void FinishHesitation()
     {
-        if (Choice != null) _declinedModels.Add(Choice.Kind);
+        if (Choice is { } item)
+        {
+            _declinedModels.Add(item.Kind);
+            if (CurrentConcern == Concern.Price && !item.Used && ComparisonPrice(item) is { } rival && PriceFor(item) > rival && _decisionRoll < .78f)
+                NeighborhoodMarket.RecordPriceChoice(_game.State, item.Product, wonByPlayer: false);
+        }
         _wantedModel = null;
         _lastDeclined = CurrentConcern;
         ClearConcern();

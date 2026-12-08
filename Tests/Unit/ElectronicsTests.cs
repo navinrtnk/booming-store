@@ -4,6 +4,15 @@ namespace BoomingStore.Tests;
 public class ElectronicsTests
 {
     [Theory]
+    [InlineData(2, 7)]
+    [InlineData(7, 31)]
+    [InlineData(22, 31)]
+    [InlineData(28, 31)]
+    [InlineData(35, 55)]
+    public void ClockFindsTheNextSevenAm(double now, double expected) =>
+        Assert.Equal(expected, StoreClock.NextMorning(new StoreState { WorldHours = now }));
+
+    [Theory]
     [InlineData(0, 0)] [InlineData(7, 0)] [InlineData(8, 60)] [InlineData(22, 60)] [InlineData(23, 120)] [InlineData(60, 240)]
     public void PayrollRoundsOnlyWorkedShiftToNearestQuarter(int minutes, int cost)
     {

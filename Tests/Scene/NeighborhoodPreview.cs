@@ -35,7 +35,7 @@ internal static class NeighborhoodPreview
             state.Items.Add(new()
             {
                 Id = state.NextId++, Kind = id, X = x, Z = z, Y = support?.Product.Surface ?? 0, ParentId = support?.Id ?? 0,
-                ForSale = true, PaidCost = quote, Price = NeighborhoodMarket.RoundMoney(NeighborhoodMarket.RivalPrice(p, state.WorldHours)!.Value * .95m), Color = 2
+                ForSale = true, PaidCost = quote, Price = NeighborhoodMarket.RoundMoney(NeighborhoodMarket.RivalPrice(state.Market!, p)!.Value * .95m), Color = 2
             });
             state.Cash -= quote;
             state.Finances.ForDay(0).Merchandise += quote;
@@ -57,6 +57,24 @@ internal static class NeighborhoodPreview
         game.Camera.Home();
         game.Select(state.Items.First(item => item.Kind == "tv43"));
         await Capture("shop");
+        if (OS.GetCmdlineUserArgs().Contains("--morning"))
+        {
+            var build = game.Hud.FindChildren("*", "Button", true, false).OfType<Button>().Single(button => button.Text == "Build");
+            build.EmitSignal(Button.SignalName.Pressed);
+            await Capture("build-menu");
+            ((PopupMenu)game.Hud.FindChild("BuildTools", true, false)).Hide();
+            game.SetSpeed(0);
+            game.SkipToMorning();
+            await Capture("morning");
+            var product = Catalog.Get("tv43");
+            NeighborhoodMarket.RecordPriceChoice(game.State, product, wonByPlayer: false);
+            game.Hud.RefreshStats();
+            await Capture("news-alert");
+            game.Hud.ShowNews();
+            await Capture("news-history");
+            await game.QuitCleanly();
+            return;
+        }
         game.Hud.ShowProductInfo(Catalog.Get("tv43"));
         await Capture("info");
         await CloseDialog();

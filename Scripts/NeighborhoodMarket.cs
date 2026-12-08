@@ -11,7 +11,10 @@ public sealed class MarketProgress
     public Dictionary<string, int> RivalSales { get; set; } = [];
     public HashSet<string> LeadingModels { get; set; } = [];
     public Dictionary<RivalStore, RivalTrade> RecordedTrade { get; set; } = [];
+    public Dictionary<string, RivalListing> Listings { get; set; } = [];
+    public List<MarketNews> News { get; set; } = [];
     [JsonIgnore] public int RivalRevision { get; set; }
+    [JsonIgnore] internal long LastSample { get; set; } = -1;
 }
 
 public sealed class RivalTrade
@@ -19,9 +22,19 @@ public sealed class RivalTrade
     public decimal Revenue { get; set; }
     public decimal Cost { get; set; }
     public int Transactions { get; set; }
+    public StoreFinances Finances { get; set; } = new();
+    public Dictionary<string, RivalModelTrade> Models { get; set; } = [];
+    public decimal Wages { get; set; }
+    public decimal Rent { get; set; }
+    public decimal Training { get; set; }
+    public decimal Recruitment { get; set; }
+    public int SalesLevel { get; set; } = 1;
+    public int LastTrainingDay { get; set; } = -7;
+    [JsonIgnore] public decimal NetProfit => Revenue - Cost - Wages - Rent - Training - Recruitment;
+    [JsonIgnore] public decimal Cash => NeighborhoodMarket.RivalOpeningReserve + NetProfit;
 }
 
-public static class NeighborhoodMarket
+public static partial class NeighborhoodMarket
 {
     public const decimal RivalCostRate = .65m;
     public static string Name(RivalStore rival) => rival == RivalStore.Electronics ? "Volt & Vision" : "Form House";
@@ -33,21 +46,22 @@ public static class NeighborhoodMarket
         _ => null
     };
     public static decimal RoundMoney(decimal value) => decimal.Round(value, 2, MidpointRounding.AwayFromZero);
-    public static decimal RivalCost(Product product) => RoundMoney(product.Price * RivalCostRate);
-    public static decimal? RivalPrice(Product product, double worldHours)
+    public static decimal RivalCost(MarketProgress market, Product product) => RoundMoney(product.Price * RivalSupplierRate(market, product));
+    public static decimal? RivalPrice(MarketProgress market, Product product)
     {
         if (Seller(product) == null) return null;
-        var phase = (int)(worldHours / 4) % 8;
-        var swing = phase switch { 0 => -.02m, 1 => -.01m, 2 => 0m, 3 => .01m, 4 => .03m, 5 => .02m, 6 => .01m, _ => 0m };
-        // Two high-margin opening opportunities, even before the first supplier discount.
-        var markup = product.Id is "tv43" or "sofa" ? 1.10m : .915m;
-        return RoundMoney(product.Price * (markup + swing));
+        var listing = market.Listings.GetValueOrDefault(product.Id);
+        return listing is { Delisted: true } ? null : listing is { Price: > 0 } ? listing.Price : OpeningPrice(product);
     }
+    private static decimal OpeningPrice(Product product) => RoundMoney(product.Price * (product.Id is "tv43" or "sofa" ? 1.10m : .915m));
+
+    public static decimal? RivalPrice(StoreState state, Product product) => state.Market is { } market ? RivalPrice(market, product) : null;
     public static decimal BrandRate(MarketProgress progress, string brand)
     {
         var units = progress.OwnerSales.Where(entry => Catalog.Get(entry.Key).Brand == brand).Sum(entry => (long)entry.Value);
-        return units switch { >= 100 => .10m, >= 45 => .07m, >= 20 => .04m, >= 8 => .02m, _ => 0m };
+        return VolumeBrandDiscount(units);
     }
+    private static decimal VolumeBrandDiscount(long units) => units switch { >= 100 => .10m, >= 45 => .07m, >= 20 => .04m, >= 8 => .02m, _ => 0m };
     public static decimal SupplierRate(MarketProgress progress, Product product)
     {
         var units = progress.OwnerSales.GetValueOrDefault(product.Id);
@@ -84,24 +98,47 @@ public static class NeighborhoodMarket
 
     public static double RivalPurchaseChance(StoreState state, bool playerOpen, Product product, decimal price)
     {
-        if (!playerOpen) return .79;
-        var cheapest = state.Items.Where(i => i.ForSale && i.Stock > 0 && i.Kind == product.Id)
-            .Select(i => (decimal?)i.Price).Min();
-        // An established shop keeps some loyal shoppers, but losing on price sharply reduces sales.
+        var cheapest = playerOpen ? PlayerShelfPrice(state, product) : null;
+        var chance = RivalPurchaseChance(price, cheapest);
+        var level = Seller(product) is { } rival ? state.Market?.RecordedTrade.GetValueOrDefault(rival)?.SalesLevel ?? 1 : 1;
+        var assisted = SalesTraining.AssistedChance(chance, price, cheapest, level, .8, CustomerMood.Happy);
+        if (cheapest == null || price <= cheapest) assisted += (1 - assisted) * .035 * (level - 1);
+        return chance + .65 * (assisted - chance);
+    }
+
+    internal static decimal? PlayerShelfPrice(StoreState state, Product product) => state.Items
+        .Where(i => i.ForSale && !i.Used && i.Stock > 0 && i.Kind == product.Id).Select(i => (decimal?)i.Price).Min();
+
+    private static double RivalPurchaseChance(decimal price, decimal? cheapest)
+    {
+        // A small core of loyal customers stays with the rival even at a large premium.
         return cheapest != null && cheapest < price ? Math.Max(.07, PurchaseChance(price, cheapest, .79)) : .79;
     }
 
-    public static void RecordRivalCheckout(MarketProgress market, RivalStore rival, IReadOnlyList<(Product Product, decimal Price)> basket)
+    public static void RecordRivalCheckout(StoreState state, RivalStore rival, IReadOnlyList<(Product Product, decimal Price)> basket)
     {
-        if (basket.Count == 0 || basket.Any(line => Seller(line.Product) != rival || line.Price <= 0)) return;
-        if (!market.RecordedTrade.TryGetValue(rival, out var totals)) market.RecordedTrade[rival] = totals = new();
-        foreach (var (product, price) in basket)
+        if (state.Market is not { } market || basket.Count == 0 || basket.Any(line => Seller(line.Product) != rival || line.Price is <= 0 or > 99999)) return;
+        SettleRivalCheckout(market, Trade(market, rival), StoreClock.CalendarDay(state), basket);
+    }
+
+    private static void SettleRivalCheckout(MarketProgress market, RivalTrade totals, int day, IReadOnlyList<(Product Product, decimal Price)> basket)
+    {
+        var daily = totals.Finances.ForDay(day);
+        foreach (var (product, price, cost) in basket.Select(line => (line.Product, line.Price, RivalCost(market, line.Product))).ToArray())
         {
             market.RivalSales[product.Id] = market.RivalSales.GetValueOrDefault(product.Id) + 1;
+            Signal(market, product, day).RivalUnits++;
+            if (!totals.Models.TryGetValue(product.Id, out var model)) totals.Models[product.Id] = model = new();
+            model.Record(day, price, cost, product.Price);
             totals.Revenue += price;
-            totals.Cost += RivalCost(product);
+            totals.Cost += cost;
+            daily.Units++;
+            daily.Revenue += price;
+            daily.CostOfSales += cost;
+            daily.Restocking += cost;
         }
         totals.Transactions++;
+        daily.Transactions++;
         market.RivalRevision++;
     }
 }

@@ -169,8 +169,7 @@ public sealed class StoreState
             s.RentPayable + s.RentTotalPaid > BuildingRent.DailyRate * (s.RentBilledThroughDay + 1))
             throw new InvalidDataException("Invalid building rent.");
         if (s.Market is { } market && (!ValidSales(market.OwnerSales) || !ValidSales(market.RivalSales) ||
-            market.RecordedTrade == null || market.RecordedTrade.Any(entry => !Enum.IsDefined(entry.Key) ||
-                entry.Value == null || entry.Value.Revenue < 0 || entry.Value.Cost < 0 || entry.Value.Transactions < 0) || market.LeadingModels == null ||
+            !NeighborhoodMarket.ValidHistory(market, calendarDay) || market.LeadingModels == null ||
             market.LeadingModels.Count > Catalog.Products.Length ||
             market.LeadingModels.Any(id => id == null || !Catalog.Contains(id) || !market.OwnerSales.ContainsKey(id) || NeighborhoodMarket.Seller(Catalog.Get(id)) == null)))
             throw new InvalidDataException("Invalid market history.");

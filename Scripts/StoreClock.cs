@@ -4,8 +4,13 @@ namespace BoomingStore;
 public static class StoreClock
 {
     public const double SecondsPerHour = 120;
+    public const int MorningHour = 7;
     public static int CalendarDay(StoreState state) => (int)(state.WorldHours / 24);
     public static double Hour(StoreState state) => state.WorldHours % 24;
+    public static double NextMorning(StoreState state) =>
+        (CalendarDay(state) + (Hour(state) < MorningHour ? 0 : 1)) * 24d + MorningHour;
+
+    public static bool AtMorningOpening(StoreState state) => Hour(state) is >= MorningHour and < MorningHour + 1d / 60;
     public static string Time(StoreState state)
     {
         var minutes = (int)Math.Floor(Hour(state) * 60);

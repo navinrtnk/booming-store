@@ -6,7 +6,7 @@ namespace BoomingStore;
 /// <summary>Runs visible visits and settles the same baskets reported in market sales.</summary>
 internal partial class RivalShowroom : Node3D
 {
-    internal sealed record Display(Product Product, Vector3 Stand, Vector3 LookAt);
+    internal sealed record Display(Product Product, Vector3 Stand, Vector3 LookAt, Node3D Merchandise);
     private enum VisitStage { Inbound, Browsing, Looking, Line, Paying, Leaving }
     private sealed class Visit(PersonActor actor)
     {
@@ -32,7 +32,10 @@ internal partial class RivalShowroom : Node3D
     private Random _random = null!;
     private float _arriveIn, _associateIn;
     private int _tickets;
+    private MarketProgress? _displayMarket;
+    private int _displayRevision = -1;
     private bool _open, _staffVisible;
+    private decimal _observedRecruitment;
     private PersonActor? _helping;
     internal IEnumerable<PersonActor> MovingArea
     {
@@ -73,7 +76,9 @@ internal partial class RivalShowroom : Node3D
 
     public override void _Process(double delta)
     {
-        if (_game.State.Market is not { } market || _game.Speed <= 0) return;
+        if (_game.State.Market is not { } market) return;
+        UpdateListings(market);
+        if (_game.Speed <= 0) return;
         var dt = Mathf.Min((float)delta, .1f) * _game.Speed;
         UpdateHours();
         if (_open)
@@ -98,15 +103,33 @@ internal partial class RivalShowroom : Node3D
         {
             var visit = _visits[i];
             visit.Timer -= dt;
-            if (!AdvanceVisit(visit, market, dt)) continue;
+            if (!AdvanceVisit(visit, dt)) continue;
             _visits.RemoveAt(i);
             if (visit.Basket.Count > 0) PurchasedDepartures++;
-            visit.Actor.ResetPurchase();
-            visit.Actor.Hide();
-            visit.Actor.SetProcess(false);
-            _pool.Push(visit.Actor);
+            Recycle(visit.Actor);
             CompletedVisits++;
         }
+    }
+
+    internal void ResetAfterTimeSkip()
+    {
+        foreach (var visit in _visits) Recycle(visit.Actor);
+        _visits.Clear();
+        _line.Clear();
+        _helping = null;
+        _arriveIn = _rival == RivalStore.Electronics ? 2 : 7;
+        _associateIn = 4;
+        _associate.PlaceAt(new(1.28f, 0, .3f));
+        _associate.OrientToward(DoorIn);
+        UpdateHours();
+    }
+
+    private void Recycle(PersonActor actor)
+    {
+        actor.ResetPurchase();
+        actor.Hide();
+        actor.SetProcess(false);
+        _pool.Push(actor);
     }
 
     private void UpdateHours()
@@ -141,7 +164,7 @@ internal partial class RivalShowroom : Node3D
         _visits.Add(new(actor));
     }
 
-    private bool AdvanceVisit(Visit visit, MarketProgress market, float dt)
+    private bool AdvanceVisit(Visit visit, float dt)
     {
         var actor = visit.Actor;
         switch (visit.Stage)
@@ -171,7 +194,7 @@ internal partial class RivalShowroom : Node3D
             case VisitStage.Paying:
                 actor.Face(_register.Position, dt);
                 if (visit.Timer > 0) break;
-                NeighborhoodMarket.RecordRivalCheckout(market, _rival, visit.Basket);
+                NeighborhoodMarket.RecordRivalCheckout(_game.State, _rival, visit.Basket);
                 actor.MarkPurchased();
                 _game.Audio.Play(ShopSound.Checkout, actor.GlobalPosition, distant: true);
                 actor.React(PersonBeat.Thanks, _cashier.GlobalPosition + Vector3.Up * 1.4f);
@@ -187,7 +210,7 @@ internal partial class RivalShowroom : Node3D
 
     private void Browse(Visit visit)
     {
-        var available = _displays.Where(display => display != visit.Display &&
+        var available = _displays.Where(display => display.Merchandise.Visible && display != visit.Display &&
             _visits.All(other => other == visit || other.Display != display || other.Stage is not (VisitStage.Looking or VisitStage.Browsing))).ToArray();
         if (available.Length == 0) { FinishBrowsing(visit); return; }
         var target = available[_random.Next(available.Length)];
@@ -199,9 +222,14 @@ internal partial class RivalShowroom : Node3D
     private void Decide(Visit visit)
     {
         var product = visit.Display!.Product;
-        if (NeighborhoodMarket.RivalPrice(product, _game.State.WorldHours) is { } price &&
-            _random.NextDouble() < NeighborhoodMarket.RivalPurchaseChance(_game.State, _game.Open, product, price))
-            visit.Basket.Add((product, price));
+        if (_game.State.Market is { } market && NeighborhoodMarket.RivalPrice(market, product) is { } price)
+        {
+            var roll = _random.NextDouble();
+            var chance = NeighborhoodMarket.RivalPurchaseChance(_game.State, _game.Open, product, price);
+            if (roll < chance) visit.Basket.Add((product, price));
+            else if (_game.Open && roll < .79 && NeighborhoodMarket.PlayerShelfPrice(_game.State, product) < price)
+                NeighborhoodMarket.RecordPriceChoice(_game.State, product, wonByPlayer: true);
+        }
         visit.Browsed++;
         if (visit.Browsed == 1 && _random.NextDouble() < (visit.Basket.Count == 0 ? .65 : .30))
             Browse(visit);
@@ -250,6 +278,26 @@ internal partial class RivalShowroom : Node3D
         _helping = shopper.Actor;
         _associate.React(PersonBeat.Greeting, shopper.Actor.GlobalPosition + Vector3.Up * 1.46f);
         shopper.Actor.React(PersonBeat.Chat, _associate.GlobalPosition + Vector3.Up * 1.46f);
+    }
+
+    internal void UpdateListings(MarketProgress market)
+    {
+        if (market == _displayMarket && market.RivalRevision == _displayRevision) return;
+        var recruitment = market.RecordedTrade.GetValueOrDefault(_rival)?.Recruitment ?? 0;
+        if ((recruitment > 0) != (_observedRecruitment > 0))
+        {
+            _associate.QueueFree();
+            _associate = recruitment > 0 ? Person("RivalSalesSpecialist", 29 + (int)_rival) : Person("RivalSalesAssociate", 17 + (int)_rival);
+            _associate.PlaceAt(new(1.28f, 0, .3f));
+            _associate.OrientToward(DoorIn);
+            _associate.Visible = _staffVisible;
+            _associate.SetProcess(_staffVisible);
+            _helping = null;
+        }
+        _observedRecruitment = recruitment;
+        _displayMarket = market;
+        _displayRevision = market.RivalRevision;
+        foreach (var display in _displays) display.Merchandise.Visible = NeighborhoodMarket.RivalPrice(market, display.Product) != null;
     }
 
     private float Range(float minimum, float maximum) => Mathf.Lerp(minimum, maximum, (float)_random.NextDouble());
