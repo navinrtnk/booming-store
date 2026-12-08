@@ -7,15 +7,27 @@ namespace BoomingStore;
 public static class ElectronicsVisuals
 {
     private static readonly StandardMaterial3D Black = StoreVisuals.Mat("151d29", .3f, .25f);
-    private static readonly StandardMaterial3D Silver = StoreVisuals.Mat("b7c5cf", .3f, .75f);
-    private static readonly StandardMaterial3D Deck = StoreVisuals.Mat("e3e8ea", .55f, .25f);
+    private static readonly StandardMaterial3D Silver = StoreVisuals.Mat("c7aa82", .32f, .62f);
+    private static readonly StandardMaterial3D Deck = StoreVisuals.Mat("b3bacb", .42f, .28f);
     private static readonly StandardMaterial3D Blue = new() { AlbedoColor = new("193e73"), EmissionEnabled = true, Emission = new("163b69"), EmissionEnergyMultiplier = .7f };
     private static readonly StandardMaterial3D Teal = new() { AlbedoColor = new("43b4bd"), EmissionEnabled = true, Emission = new("43b4bd"), EmissionEnergyMultiplier = .4f };
     private static readonly StandardMaterial3D Sun = new() { AlbedoColor = new("ffd49a"), EmissionEnabled = true, Emission = new("ffc77e") };
-    private static void Screen(Node3D root, float width, float height, Vector3 center)
+    private static readonly StandardMaterial3D[] ScreenPanels =
+    [
+        Blue,
+        ScreenTint("215959"),
+        ScreenTint("52365e"),
+        ScreenTint("203253"),
+        ScreenTint("633545")
+    ];
+    private static StandardMaterial3D ScreenTint(string hex) => new()
+    {
+        AlbedoColor = new(hex), EmissionEnabled = true, Emission = new(hex), EmissionEnergyMultiplier = .65f
+    };
+    private static void Screen(Node3D root, float width, float height, Vector3 center, int palette = 0)
     {
         RoundedBox(root, "Bezel", new(width, height, .045f), center, Black, .012f);
-        Box(root, "Display", new(width - .035f, height - .035f, .008f), center + new Vector3(0, 0, .026f), Blue);
+        Box(root, "Display", new(width - .035f, height - .035f, .008f), center + new Vector3(0, 0, .026f), ScreenPanels[palette]);
         Box(root, "Horizon", new(width - .04f, height * .23f, .005f), center + new Vector3(0, -height * .26f, .032f), Teal);
         Sphere(root, "Sun", new(height * .23f, height * .23f, .008f), center + new Vector3(width * .22f, height * .15f, .037f), Sun);
         for (var i = 0; i < 4; i++)
@@ -29,7 +41,7 @@ public static class ElectronicsVisuals
             foreach (var level in product.Levels)
             {
                 RoundedBox(root, "Deck", new(width, .06f, product.Depth), new(0, level - .03f, 0), Deck, .01f);
-                Box(root, "PriceRail", new(width, .045f, .025f), new(0, level - .025f, product.Depth / 2), Blue);
+                Box(root, "PriceRail", new(width, .045f, .025f), new(0, level - .025f, product.Depth / 2), Black);
             }
             foreach (var x in new[] { -width / 2 + .03f, width / 2 - .03f }) foreach (var z in new[] { -product.Depth / 2 + .04f, product.Depth / 2 - .04f })
                 Box(root, "SteelPost", new(.045f, product.Height, .045f), new(x, product.Height / 2, z), Silver);
@@ -38,7 +50,8 @@ public static class ElectronicsVisuals
         if (item.Kind.StartsWith("tv"))
         {
             var panelHeight = product.Height - .09f;
-            Screen(root, width - .025f, panelHeight, new(0, panelHeight / 2 + .09f, -.035f));
+            var palette = item.Kind switch { "tv43" => 1, "tv55" => 2, "tv65" => 3, "tv75" => 4, _ => 0 };
+            Screen(root, width - .025f, panelHeight, new(0, panelHeight / 2 + .09f, -.035f), palette);
             foreach (var x in new[] { -width * .29f, width * .29f })
                 Rod(root, "Stand", new(x, .1f, -.035f), new(x + Math.Sign(x) * .06f, .018f, .12f), .018f, Black);
             return true;

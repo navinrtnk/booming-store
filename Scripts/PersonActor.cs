@@ -29,10 +29,12 @@ public partial class PersonActor : Node3D
     public float MouthAmount => _voice?.MouthAmount ?? 0;
     public int ExpressionsStarted { get; private set; }
     private float _previousYaw, _hairSway;
-    private Label3D _thought = null!, _cargoText = null!;
+    private FloatingLabel _thought = null!;
+    private Label3D _cargoText = null!;
     private readonly Queue<Vector3> _path = new();
     private readonly Dictionary<string, int> _bones = [];
     private readonly Dictionary<int, Dictionary<string, Quaternion>> _expressions = [];
+    private float _cadenceScale;
     private float _clock, _walk, _travel, _moveSpeed, _remainingDistance, _groundOffset, _walkSpeed, _strideScale, _carryBlend;
     private int _personality, _routeRevision;
     private Vector3 _routePosition, _laneOffset, _headPose;
@@ -46,14 +48,15 @@ public partial class PersonActor : Node3D
     public void Build(StoreGame game, int profile, bool shopkeeper = false)
     {
         _game = game; IsShopkeeper = shopkeeper; _personality = profile;
-        _walkSpeed = shopkeeper ? .98f : .78f + profile % 5 * .025f;
+        _walkSpeed = ShopperMotion.CruiseSpeed(profile, shopkeeper);
+        _cadenceScale = ShopperMotion.CadenceScale(profile);
         _clock = profile * 1.73f;
         _visual = (shopkeeper ? GD.Load<PackedScene>("res://Assets/Customer/Avatars/shopkeeper.glb") : Scenes[profile % Scenes.Length]).Instantiate<Node3D>(); AddChild(_visual);
         _flowingHair = _visual.FindChild("FlowingHair", true, false) as MeshInstance3D;
         _rig = _visual.FindChildren("*", "Skeleton3D", true, false).OfType<Skeleton3D>().Single();
         for (var i = 0; i < _rig.GetBoneCount(); i++) _bones[_rig.GetBoneName(i)] = i;
         _leftLeg = MakeLeg("L"); _rightLeg = MakeLeg("R");
-        _strideScale = ShopperMotion.LegScale(_leftLeg.Hip, _leftLeg.Foot); _walkSpeed *= Mathf.Sqrt(_strideScale);
+        _strideScale = ShopperMotion.LegScale(_leftLeg.Hip, _leftLeg.Foot);
         _groundOffset = Math.Min(_leftLeg.Foot.Y, _rightLeg.Foot.Y) - .075f;
         var data = Json.ParseString(Godot.FileAccess.GetFileAsString("res://Assets/Customer/expression-poses.json")).AsGodotDictionary();
         foreach (var group in data) foreach (var entry in group.Value.AsGodotDictionary())
@@ -86,9 +89,7 @@ public partial class PersonActor : Node3D
         Geometry.RoundedBox(_bag, "Paper", new(.23f, .3f, .12f), Vector3.Zero, StoreVisuals.Mat("bd9c72"), .008f);
         var ring = Geometry.Ring(_bag, "Handle", .065f, .005f, new(0, .17f, 0), StoreVisuals.Mat("765b3e")); ring.RotationDegrees = new(90, 0, 0);
         _bag.Visible = false;
-        _thought = Geometry.Text(this, "Thought", "", new(0, 2.02f, 0), .0035f, new("204b3c"), 28);
-        _thought.Billboard = BaseMaterial3D.BillboardModeEnum.Enabled;
-        _thought.OutlineSize = 6; _thought.OutlineModulate = new("fff7e8");
+        _thought = FloatingLabel.Create(this, game.FloatingLabels, game.Camera, "Thought", "", new(0, 2.02f, 0), 13);
         Position = _game.Navigation.Entrance; _routePosition = Position;
         Rotation = new(0, Mathf.Atan2(-Position.X, -Position.Z), 0); _previousYaw = Rotation.Y;
         _leftArm = MakeArm("L"); _rightArm = MakeArm("R");
@@ -144,7 +145,7 @@ public partial class PersonActor : Node3D
             if (_game.Navigation.CanStep(Position, settled)) Position = settled;
         }
         var distance = Position.DistanceTo(previous); _travel += distance;
-        if (_travel - _lastStepTravel >= ShopperMotion.StrideLength * _strideScale * .5f && _stepCooldown <= 0)
+        if (_travel - _lastStepTravel >= ShopperMotion.StrideLength * _strideScale * _cadenceScale * .5f && _stepCooldown <= 0)
         { _game.Audio.Play(ShopSound.Step, Position); _lastStepTravel = _travel; _stepCooldown = .13f; }
         return Mathf.Clamp(distance / (dt * _walkSpeed), 0, 1);
     }
@@ -162,7 +163,7 @@ public partial class PersonActor : Node3D
     }
     private void PoseArm(ArmRig arm, bool right, Vector3 relaxed)
     {
-        var angle = ShopperMotion.ArmAngle(_travel, right, _bought, _walk, _strideScale);
+        var angle = ShopperMotion.ArmAngle(_travel, right, _bought || HasBasket, _walk, _strideScale * _cadenceScale);
         var length = arm.Shoulder.DistanceTo(arm.Elbow) + arm.Elbow.DistanceTo(arm.Hand);
         var hanging = new Vector3(Mathf.Sign(arm.Shoulder.X) * .035f, -length * .94f, .04f);
         var hand = arm.Shoulder + new Quaternion(Vector3.Right, angle) * hanging + relaxed * (1 - _walk * .6f);
@@ -191,7 +192,7 @@ public partial class PersonActor : Node3D
         var desiredSpeed = Mathf.Min(_walkSpeed, Mathf.Sqrt(2 * 3.8f * _remainingDistance));
         var heading = Mathf.Atan2(direction.X, direction.Z);
         var turn = Mathf.Abs(Mathf.AngleDifference(Rotation.Y, heading));
-        desiredSpeed *= Mathf.Lerp(1, .4f, Mathf.Clamp(turn / (Mathf.Pi / 2), 0, 1));
+        desiredSpeed *= Mathf.Lerp(1, .28f, Mathf.Clamp(turn / Mathf.Pi, 0, 1));
         var lane = Vector3.Zero;
         foreach (var other in _game.People)
         {
@@ -249,9 +250,9 @@ public partial class PersonActor : Node3D
     }
     private void PoseLeg(Leg leg, bool right, Vector3 body)
     {
-        var foot = ShopperMotion.Foot(_travel, right, _strideScale);
+        var foot = ShopperMotion.Foot(_travel, right, _strideScale, _cadenceScale);
         var target = leg.Foot + new Vector3(0, foot.Lift, foot.Forward) * _walk - body;
-        var width = Mathf.Lerp(.14f, .105f, _walk) * _strideScale;
+        var width = Mathf.Lerp(.14f, .087f, _walk) * _strideScale;
         target.X += (right ? -width : width) - leg.Foot.X;
         target.Z += (right ? -.012f : .012f) * (1 - _walk);
         var pose = ShopperMotion.SolveLeg(leg.Hip, leg.Knee, leg.Foot, target, foot.Pitch * _walk);
@@ -263,7 +264,7 @@ public partial class PersonActor : Node3D
     {
         if (realDelta > 0) AdvanceExpression(realDelta);
         _walk = Mathf.Lerp(_walk, walking, 1 - Mathf.Exp(-8 * dt));
-        var phase = _travel / (ShopperMotion.StrideLength * _strideScale) * Mathf.Tau;
+        var phase = _travel / (ShopperMotion.StrideLength * _strideScale * _cadenceScale) * Mathf.Tau;
         var stride = Mathf.Sin(phase) * _walk;
         var idle = PersonPose.Relaxed(_clock, _personality);
         if (_flowingHair != null && dt > 0)
@@ -277,14 +278,14 @@ public partial class PersonActor : Node3D
         }
         _carryBlend = Mathf.Lerp(_carryBlend, CarryingStock ? 1 : 0, 1 - Mathf.Exp(-5 * dt));
         var warmth = IsShopkeeper ? new Vector3(Mathf.Sin(_clock * .6f) * .006f, 0, 0) : Vector3.Zero;
-        var body = ShopperMotion.BodyOffset(_travel, _walk, _strideScale) + (idle.Body + warmth + _social.Body) * (1 - _walk);
+        var body = ShopperMotion.BodyOffset(_travel, _walk, _strideScale, _cadenceScale) + (idle.Body + warmth + _social.Body) * (1 - _walk);
         if (ReachTarget is { } low && low.Y < .6f) body.Y -= GestureAmount * .09f;
         _visual.Position = body + new Vector3(0, -_groundOffset, 0);
         PoseLeg(_leftLeg, false, body); PoseLeg(_rightLeg, true, body);
         var browse = GestureAmount;
         PoseArm(_leftArm, false, idle.LeftHand);
         PoseArm(_rightArm, true, idle.RightHand);
-        Pose("spine04", (idle.Torso + _social.Torso) * (1 - _walk * .6f) + new Vector3(browse * .07f, 0, 0));
+        Pose("spine04", (idle.Torso + _social.Torso) * (1 - _walk * .6f) + new Vector3(browse * .07f + .025f * _walk, -.035f * stride, -.012f * stride));
         Pose("spine05", new(0, stride * .018f, idle.Torso.Z * .4f));
         var head = idle.Head + _social.Head;
         if (IsShopkeeper) head.Z += .018f * (1 - _walk);

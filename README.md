@@ -12,6 +12,8 @@ Install **Godot 4.7.2 .NET**, **.NET 8 SDK** and **Git LFS**. Clone with LFS ass
 
 If Windows blocks scripts on the WSL share, run `pwsh -NoProfile -ExecutionPolicy Bypass -File ./scripts/run.ps1` for this invocation.
 
-Use **Game** for save/load, archives and a new electronics store; existing saves are preserved. **Staff** hires, assigns, summons, clocks out and fires employees. **B** cycles shelf decks while placing goods. Click floor or use **I/J/K/L** to move the owner. **C** mans a free register; select a counter to open/close it or work there. **Tab** hides side/bottom panels; **F11 / Alt+Enter** toggles fullscreen. **Arrows/Q/E** orbit, **WASD** pans, **wheel/+/-** zooms, **1/2/3** choose views, **F** follows, **Home** resets. **R** rotates; **Esc** cancels; **Space** pauses; **F5/F9** save/load; **M** mutes; **Ctrl+Z/Y** undo/redo; **F12** captures a screenshot.
+The showroom uses smoked oak, pearl and noir marble, ten finish swatches and lighting that changes with the store clock.
+
+Use **Game** for save/load, archives and a new electronics store; existing saves are preserved. **Staff** hires, assigns, summons, clocks out and fires employees. **B** cycles shelf decks while placing goods. Click floor or use **I/J/K/L** to move the owner. **C** mans a free register; select a counter to open/close it or work there. **Tab** hides side/bottom panels; **F11 / Alt+Enter** toggles fullscreen. **Arrows/Q/E** orbit, **WASD** pans, **wheel/+/-** zooms, **1/2/3** choose views, **F** follows, **Home** resets. **R** rotates; **Esc** cancels; **4/5/6** or the top arrows select Slow, Medium or Fast. **Space** pauses and resumes; **F5/F9** save/load; **M** mutes; **Ctrl+Z/Y** undo/redo; **F12** captures a screenshot.
 
 See [electronics gameplay and limits](docs/ELECTRONICS.md), [development](docs/DEVELOPMENT.md), [tests](Tests/README.md) and [asset credits](THIRD_PARTY_NOTICES.md).

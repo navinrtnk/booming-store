@@ -9,9 +9,12 @@ public class StaffAndMoraleTests
         var morale = new CustomerMorale(); morale.Advance(1000, false);
         Assert.Equal(CustomerMood.Happy, morale.Mood);
         morale.Advance(60, true); Assert.Equal(1, morale.Value);
-        morale.Advance(15, true); Assert.Equal(CustomerMood.Neutral, morale.Mood);
-        morale.Advance(6, true); Assert.Equal(CustomerMood.Disappointed, morale.Mood);
-        morale.Advance(double.NaN, true); morale.Advance(-9, true); Assert.Equal(81, morale.WaitSeconds);
+        morale.Advance(30, true); Assert.Equal(CustomerMood.Neutral, morale.Mood);
+        morale.Advance(59, true); Assert.Equal(CustomerMood.Neutral, morale.Mood);
+        morale.Advance(1, true); Assert.Equal(CustomerMood.Disappointed, morale.Mood);
+        morale.Advance(29, true); Assert.False(morale.ReadyToLeave);
+        morale.Advance(1, true); Assert.True(morale.ReadyToLeave);
+        morale.Advance(double.NaN, true); morale.Advance(-9, true); Assert.Equal(180, morale.WaitSeconds);
     }
     [Fact]
     public void ReplacementAndMultipleCartsSettleIndependentlyExactlyOnce()

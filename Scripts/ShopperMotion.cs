@@ -12,10 +12,19 @@ public static class ShopperMotion
     public readonly record struct FootPose(float Forward, float Lift, float Pitch);
     public readonly record struct LegPose(Quaternion Hip, Quaternion Knee, Quaternion Ankle);
 
-    public static float LegScale(Vector3 hip, Vector3 ankle) => (hip.Y - ankle.Y) / .861f;
-    public static FootPose Foot(float distance, bool right, float scale = 1)
+    // Stable per person without consuming the random draws used for shopping decisions.
+    public static float CruiseSpeed(int profile, bool owner)
     {
-        var length = StrideLength * scale;
+        var variation = ((uint)profile * 73 % 101) / 100f;
+        return owner ? 1.10f : Mathf.Lerp(.82f, 1.02f, variation);
+    }
+
+    public static float CadenceScale(int profile) => .94f + ((uint)profile * 37 % 101) * .0014f;
+
+    public static float LegScale(Vector3 hip, Vector3 ankle) => (hip.Y - ankle.Y) / .861f;
+    public static FootPose Foot(float distance, bool right, float scale = 1, float cadenceScale = 1)
+    {
+        var length = StrideLength * scale * cadenceScale;
         var phase = Mathf.PosMod(distance / length + (right ? .5f : 0), 1);
         var reach = length * StanceFraction / 2;
         if (phase < StanceFraction)
@@ -23,18 +32,20 @@ public static class ShopperMotion
         var swing = (phase - StanceFraction) / (1 - StanceFraction);
         var ease = swing * swing * (3 - 2 * swing);
         var lift = Mathf.Sin(swing * Mathf.Pi);
-        return new(Mathf.Lerp(-reach, reach, ease), FootClearance * scale * lift * lift, -.08f * lift);
+        // Lift the heel leaving the ground, then extend the ankle for landing.
+        var roll = -.08f * Mathf.Sin(swing * Mathf.Tau) * lift;
+        return new(Mathf.Lerp(-reach, reach, ease), FootClearance * scale * lift * lift, roll);
     }
 
-    public static Vector3 BodyOffset(float distance, float weight, float scale = 1)
+    public static Vector3 BodyOffset(float distance, float weight, float scale = 1, float cadenceScale = 1)
     {
-        var phase = distance / (StrideLength * scale) * Mathf.Tau;
+        var phase = distance / (StrideLength * scale * cadenceScale) * Mathf.Tau;
         var height = -.05f + (1 - Mathf.Cos(phase * 2)) * .02f;
         // Rise over the stance leg, but stay low enough to reach either planted foot.
         // Reference rig: hip-to-ankle height .861 m, safe leg reach .864 m.
-        foreach (var right in new[] { false, true })
+        for (var side = 0; side < 2; side++)
         {
-            var foot = Foot(distance / scale, right);
+            var foot = Foot(distance / scale, side == 1, cadenceScale: cadenceScale);
             var forward = foot.Forward + .023f;
             var reachableHeight = foot.Lift - .861f + Mathf.Sqrt(.864f * .864f - forward * forward - .0001f);
             height = Mathf.Min(height, reachableHeight);

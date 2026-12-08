@@ -11,8 +11,10 @@ public partial class Shopper : PersonActor
     public float BrowseDuration { get; private set; }
     public StoreItem? Choice { get; private set; }
     public CustomerMorale Morale { get; } = new();
-    private Label3D _moraleLabel = null!;
+    private FloatingLabel _moraleLabel = null!;
     private int _lastMeter = -1;
+    private CustomerMood? _lastMood;
+    private static readonly Color HappyColor = new("a5efb7"), NeutralColor = new("ffe394"), DisappointedColor = new("ffada2");
     private float _timer;
     private int _browseGoal, _basketGoal;
     private readonly HashSet<int> _viewed = [];
@@ -21,9 +23,7 @@ public partial class Shopper : PersonActor
     public new void Build(StoreGame game, int profile, bool shopkeeper = false)
     {
         base.Build(game, profile, shopkeeper);
-        _moraleLabel = Geometry.Text(this, "Morale", "Happy ▰▰▰", new(0, 2.28f, 0), .004f, new("ffffff"), 32);
-        _moraleLabel.Billboard = BaseMaterial3D.BillboardModeEnum.Enabled;
-        _moraleLabel.OutlineSize = 6; _moraleLabel.OutlineModulate = new("18392b");
+        _moraleLabel = FloatingLabel.Create(this, game.FloatingLabels, game.Camera, "Morale", "Happy", new(0, 2.42f, 0), 13);
         var basketRoll = GD.Randf(); _basketGoal = basketRoll < .02f ? 3 : basketRoll < .14f ? 2 : 1;
         _browseGoal = 1 + (int)(GD.Randf() * 3);
         State = Activity.Arriving; _timer = Between(2.5f, 4.5f);
@@ -32,16 +32,15 @@ public partial class Shopper : PersonActor
     {
         var dt = Mathf.Min((float)delta, .1f) * _game.Speed;
         if (Finished || dt == 0) return;
-        Morale.Advance(delta, State == Activity.Queueing);
-        var meter = (int)Math.Ceiling(Morale.Value * 5);
-        if (_lastMeter != meter + (int)Morale.Mood * 10)
+        var queueing = State == Activity.Queueing;
+        Morale.Advance(delta, queueing);
+        var mood = Morale.Mood;
+        UpdateMoraleLabel(mood);
+        if (queueing && mood == CustomerMood.Disappointed) SayText = "Leaving soon";
+        if (queueing && Morale.ReadyToLeave)
         {
-            _lastMeter = meter + (int)Morale.Mood * 10;
-            _moraleLabel.Text = $"{Morale.Mood} {new string('▰', meter)}{new string('▱', 5 - meter)}";
-            _moraleLabel.Modulate = Morale.Mood == CustomerMood.Happy ? new Color("a5efb7") : Morale.Mood == CustomerMood.Neutral ? new Color("ffe394") : new Color("ffada2");
+            _game.Abandon(this); SayText = "Too long… maybe next time"; Leave();
         }
-        if (Morale.Mood == CustomerMood.Disappointed && State == Activity.Queueing)
-        { _game.Abandon(this); SayText = "Too long… maybe next time"; Leave(); }
         _timer -= dt;
         var motion = StepPerson(dt);
         if (ConsumeRouteFailure())
@@ -67,7 +66,7 @@ public partial class Shopper : PersonActor
                     if (Position.DistanceTo(spot) > .2f) WalkTo(spot);
                     else if (index == 0 && _game.CanServe(this))
                     { State = Activity.Paying; _timer = Between(3.5f, 5.5f); SayText = "Checking out"; _game.BeginPayment(this); }
-                    else if (index == 0) SayText = "Waiting for you";
+                    else if (index == 0 && mood != CustomerMood.Disappointed) SayText = "Waiting for you";
                     break;
                 case Activity.Paying:
                     if (!_game.CanServe(this)) { State = Activity.Queueing; _game.Registers.Assign(this); WalkTo(_game.QueueSpot(this)); SayText = "Waiting for a cashier"; break; }
@@ -84,6 +83,22 @@ public partial class Shopper : PersonActor
         AttentionTarget = State == Activity.Browsing ? Choice?.Position + Vector3.Up * .35f : null;
         GestureAmount = State == Activity.Browsing && _timer < 3 && _timer > .7f ? Mathf.Sin((_timer - .7f) / 2.3f * Mathf.Pi) * .55f : 0;
         Animate(dt, motion, Mathf.Min((float)delta, .1f));
+    }
+    private void UpdateMoraleLabel(CustomerMood mood)
+    {
+        const int segments = 5;
+        var meter = (int)Math.Ceiling(Morale.Value * segments);
+        if (_lastMeter == meter && _lastMood == mood) return;
+        _moraleLabel.Text = $"{mood} {new string('▰', meter)}{new string('▱', segments - meter)}";
+        if (_lastMood != mood)
+            _moraleLabel.SetTextColor(mood switch
+            {
+                CustomerMood.Happy => HappyColor,
+                CustomerMood.Neutral => NeutralColor,
+                _ => DisappointedColor
+            });
+        _lastMeter = meter;
+        _lastMood = mood;
     }
     private static float Between(float minimum, float maximum) => Mathf.Lerp(minimum, maximum, GD.Randf());
     private void BrowseNext()

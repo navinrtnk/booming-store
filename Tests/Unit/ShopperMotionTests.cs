@@ -6,6 +6,14 @@ namespace BoomingStore.Tests;
 
 public class ShopperMotionTests
 {
+    [Fact]
+    public void PeopleHaveVariedPacesAndTheOwnerKeepsTheFastestWalk()
+    {
+        var speeds = Enumerable.Range(0, 101).Select(profile => ShopperMotion.CruiseSpeed(profile, false)).ToArray();
+        Assert.Equal(101, speeds.Distinct().Count());
+        Assert.InRange(ShopperMotion.CruiseSpeed(1, true) - speeds.Max(), .06f, .1f);
+    }
+
     [Theory]
     [InlineData(false)] [InlineData(true)]
     public void ArmsCounterSwingAgainstTheLeadingLeg(bool right)

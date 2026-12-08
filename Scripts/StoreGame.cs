@@ -17,6 +17,7 @@ public partial class StoreGame : Node3D
     public StoreAudio Audio { get; private set; } = null!;
     private Vector2I _windowedSize, _windowedPosition;
     internal string PreferencesPath => ProjectSettings.GlobalizePath(_automatedChecks ? "res://.godot/test-results/preferences.json" : "user://preferences.json");
+    public CanvasLayer FloatingLabels { get; private set; } = null!;
     public StoreVisuals Visuals { get; private set; } = null!;
     public List<Shopper> Shoppers { get; } = [];
     public List<Shopper> Queue { get; } = [];
@@ -34,7 +35,9 @@ public partial class StoreGame : Node3D
             if (Keeper != null) yield return Keeper.Actor;
         }
     }
-    public float Speed { get; private set; } = 1;
+    public const float SlowSpeed = .6f, MediumSpeed = 1f, FastSpeed = 2f;
+    private float _resumeSpeed = SlowSpeed;
+    public float Speed { get; private set; } = SlowSpeed;
     public bool CutWalls { get; private set; } = true;
     public string Tool { get; private set; } = "select";
     public string Category { get; set; } = "TVs";
@@ -69,10 +72,12 @@ public partial class StoreGame : Node3D
     public override void _Ready()
     {
         GetTree().AutoAcceptQuit = false;
-        Visuals = new(); Visuals.Plaster.NormalScale = .16f; Visuals.Floor.NormalScale = .25f; Visuals.BuildSurroundings(this);
+        Visuals = new(); Visuals.Floor.NormalScale = .42f; Visuals.BuildSurroundings(this);
         _layout = Geometry.Group(this, "Layout"); _floors = Geometry.Group(this, "Floors");
         _walls = Geometry.Group(this, "Walls"); _overlay = Geometry.Group(this, "Placement");
         Camera = new StoreCamera { Current = true }; AddChild(Camera);
+        FloatingLabels = new CanvasLayer { Name = "FloatingLabels", Layer = 0 }; AddChild(FloatingLabels);
+        Visuals.LabelLayer = FloatingLabels; Visuals.LabelCamera = Camera;
 #if DEBUG
         _automatedChecks = OS.GetCmdlineUserArgs().Any(arg => arg is "--test" or "--preview-walk" or "--preview-owner");
 #endif
@@ -168,7 +173,7 @@ public partial class StoreGame : Node3D
     }
     private static void Clear(Node parent)
     { foreach (var child in parent.GetChildren()) { parent.RemoveChild(child); child.QueueFree(); } }
-    private void Rebuild()
+    internal void Rebuild()
     {
         Clear(_layout); Clear(_floors); _objects.Clear();
         _floorGrid = Tool != "select" && Editing; Visuals.Floors(_floors, State, _floorGrid);
@@ -201,6 +206,7 @@ public partial class StoreGame : Node3D
     {
         if (Speed > 0) { _autosaveSeconds += delta; if (_autosaveSeconds >= 60) { _autosaveSeconds = 0; Save(false); } }
         if (Speed > 0) State.WorldHours += Math.Min(delta, .1) * Speed / StoreClock.SecondsPerHour;
+        Visuals.UpdateLighting(StoreClock.Hour(State));
         ProcessReturns(); Staff.Tick((float)Math.Min(delta, .1) * Speed);
         Camera.OverUi = Hud.IsOverUi();
         if (_floorGrid != (Tool != "select" && Editing))
@@ -240,7 +246,10 @@ public partial class StoreGame : Node3D
                 case Key.R: Rotate(); return;
                 case Key.B: CycleShelfLevel(); return;
                 case Key.Delete: RemoveSelected(); return;
-                case Key.Space: SetSpeed(Speed == 0 ? 1 : 0); return;
+                case Key.Space: TogglePause(); return;
+                case Key.Key4: SetSpeed(SlowSpeed); return;
+                case Key.Key5: SetSpeed(MediumSpeed); return;
+                case Key.Key6: SetSpeed(FastSpeed); return;
                 case Key.Home: Camera.Home(); return;
                 case Key.Key1: Camera.SetView(1); return;
                 case Key.Key2: Camera.SetView(2); return;
@@ -281,7 +290,14 @@ public partial class StoreGame : Node3D
         name = name.Trim(); if (!Editing || name.Length is < 1 or > 32 || name.Any(char.IsControl)) return;
         Remember(); State.StoreName = name; RebuildWalls(); Notify($"Welcome to {name}.");
     }
-    public void SetSpeed(float speed) { Speed = speed; Audio.SetPaused(speed == 0); Hud.RefreshStats(); }
+    public void TogglePause() => SetSpeed(Speed == 0 ? _resumeSpeed : 0);
+    public void SetSpeed(float speed)
+    {
+        Speed = speed;
+        if (speed > 0) _resumeSpeed = speed;
+        Audio.SetPaused(speed == 0);
+        Hud.RefreshStats();
+    }
     public void SetFullscreen(bool fullscreen, bool save = true)
     {
         Preferences.Fullscreen = fullscreen;
@@ -489,7 +505,7 @@ public partial class StoreGame : Node3D
     public void ToggleOpen()
     {
         if (Open)
-        { Open = false; _closing = true; if (Speed == 0) SetSpeed(1); Notify("Closing time", "No new arrivals. Press C when you want to serve the remaining line."); return; }
+        { Open = false; _closing = true; if (Speed == 0) TogglePause(); Notify("Closing time", "No new arrivals. Press C when you want to serve the remaining line."); return; }
         if (!CanOpen) { Notify("Your last shoppers are still finishing up."); return; }
         Navigation.Rebuild(State);
         if (!Navigation.HasEntrance) { Notify("Add an accessible doorway or gap in an exterior wall."); return; }
@@ -504,7 +520,7 @@ public partial class StoreGame : Node3D
         if (reachable == 0) { Notify("Stock at least one accessible object marked for sale."); return; }
         CancelTool(); Selected = null; _history.Clear();
         State.Day++; State.DayWages = 0; State.DayRevenue = 0; State.DayCost = 0; State.DaySales = 0; State.TradingSeconds = 0;
-        _trading = new(State); Open = true; _arrivals.Reset(); SetSpeed(1);
+        _trading = new(State); Open = true; _arrivals.Reset(); if (Speed == 0) TogglePause();
         Notify($"Day {State.Day} · Open for business", reachable < available.Length ? $"{available.Length - reachable} product(s) cannot be reached. Review the layout after closing." : "Customers are on their way. Prices influence their buying decisions."); Hud.RefreshInspector();
     }
     public void Abandon(Shopper shopper)
@@ -570,7 +586,7 @@ public partial class StoreGame : Node3D
     public void NewStore()
     {
         if (!_automatedChecks && !ArchiveCurrent()) return;
-        Seed(); _autosaveSeconds = 0; ApplyLoaded(State); Keeper.BindState(); Hud.RefreshCatalog();
+        Seed(); _resumeSpeed = SlowSpeed; _autosaveSeconds = 0; ApplyLoaded(State); Keeper.BindState(); Hud.RefreshCatalog();
         Notify("Your electronics store", "$10,000 · furnish the empty shop, add checkout and a supply cabinet, then stock your shelves.");
     }
     private bool ArchiveCurrent()
@@ -607,7 +623,7 @@ public partial class StoreGame : Node3D
     private void ApplyLoaded(StoreState loaded)
     {
         foreach (var s in Shoppers) s.QueueFree(); Shoppers.Clear(); Queue.Clear();
-        State = loaded; _trading = new(State); Open = loaded.WasOpen; _arrivals.Reset(); _autosaveSeconds = 0; _closing = false; Speed = 1; Audio?.SetPaused(false); Selected = null; _history.Clear();
+        State = loaded; _trading = new(State); Open = loaded.WasOpen; _arrivals.Reset(); _autosaveSeconds = 0; _closing = false; Speed = _resumeSpeed; Audio?.SetPaused(false); Selected = null; _history.Clear();
         if (Hud != null) { if (State.MigratedFromStackedStock) EnsureSupplyCabinet(); CancelTool(); Rebuild(); Keeper.BindState(); Staff?.Bind(); ProcessReturns(); }
     }
     private StoreItem? Pick(Vector2 screen)

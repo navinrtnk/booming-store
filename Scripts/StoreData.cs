@@ -46,8 +46,8 @@ public static class Catalog
     private static readonly Dictionary<string, Product> ById = Products.ToDictionary(p => p.Id, StringComparer.Ordinal);
     public static Product Get(string id) => ById[id];
     public static bool Contains(string id) => id != null && ById.ContainsKey(id);
-    public static readonly string[] Colors = ["e9dfcb", "c27f60", "567065", "313c3b", "bda886", "a2b7bd"];
-    public static readonly string[] ColorNames = ["Chalk", "Terracotta", "Sage", "Charcoal", "Sand", "Mist"];
+    public static readonly string[] Colors = ["e9dfcb", "c27f60", "567065", "313c3b", "bda886", "a2b7bd", "263957", "176463", "77394f", "cba575"];
+    public static readonly string[] ColorNames = ["Chalk", "Terracotta", "Sage", "Charcoal", "Sand", "Mist", "Midnight", "Petrol", "Garnet", "Champagne"];
 }
 
 public sealed class StoreItem
@@ -139,7 +139,7 @@ public sealed class StoreState
             if (item == null || !Catalog.Contains(item.Kind) || !ids.Add(item.Id) || item.Id <= 0 || item.Id == int.MaxValue ||
                 !float.IsFinite(item.X) || !float.IsFinite(item.Y) || !float.IsFinite(item.Z) ||
                 Math.Abs(item.X) > 6 || Math.Abs(item.Z) > 5 || item.Y < 0 || item.Y > 2 ||
-                item.Rotation is < 0 or >= 360 || item.Rotation % 90 != 0 || item.Color is < 0 or > 5 ||
+                item.Rotation is < 0 or >= 360 || item.Rotation % 90 != 0 || item.Color < 0 || item.Color >= Catalog.Colors.Length ||
                 item.Price < 1 || item.Price > 99999 || item.Stock < 0 || item.Stock > (s.Schema == 1 ? 99 : 1))
                 throw new InvalidDataException("Invalid catalog object in save.");
         }
@@ -180,7 +180,7 @@ public sealed class StoreState
         }
         var walls = new HashSet<string>();
         foreach (var w in s.Walls)
-            if (w == null || w.Kind is not ("wall" or "window" or "door") || w.Color is < 0 or > 5 ||
+            if (w == null || w.Kind is not ("wall" or "window" or "door") || w.Color < 0 || w.Color >= Catalog.Colors.Length ||
                 w.X < -6 || w.Z < -5 || w.X > (w.AlongX ? 5 : 6) || w.Z > (w.AlongX ? 5 : 4) || !walls.Add(w.Key))
                 throw new InvalidDataException("Invalid wall in save.");
         s.Schema = 3;

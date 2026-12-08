@@ -14,9 +14,10 @@ public partial class StoreHud : CanvasLayer
     private Button _open = null!, _undo = null!, _redo = null!, _fullscreen = null!;
     private readonly List<Control> _panels = [];
     private readonly List<Button> _speed = [];
-    private static readonly float[] Speeds = [0, 1, 3];
+    private static readonly float[] Speeds = [StoreGame.SlowSpeed, StoreGame.MediumSpeed, StoreGame.FastSpeed];
+    private Button _pause = null!;
     private float _lastSpeed = float.NaN;
-    private static readonly Color Ink = new("233e35"), Muted = new("738077"), Paper = new("f6f3eb"), Accent = new("a27d43");
+    private static readonly Color Ink = new("182338"), Muted = new("535e71"), Paper = new("f5f5f8"), Accent = new("775824");
     public void Build(StoreGame game)
     {
         _game = game;
@@ -31,6 +32,17 @@ public partial class StoreHud : CanvasLayer
         row.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
         var actions = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End, SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
         row.AddChild(actions);
+        _pause = Button("Pause", game.TogglePause, "Pause or resume · Space");
+        _pause.CustomMinimumSize = new(76, 34); actions.AddChild(_pause);
+        var arrows = new[] { "▸", "▸▸", "▸▸▸" };
+        var names = new[] { "Slow · 0.6× · 4", "Medium · 1× · 5", "Fast · 2× · 6" };
+        for (var i = 0; i < Speeds.Length; i++)
+        {
+            var speed = Speeds[i];
+            var button = Button(arrows[i], () => game.SetSpeed(speed), names[i]);
+            button.CustomMinimumSize = new(42, 34); button.ClipText = false;
+            actions.AddChild(button); _speed.Add(button);
+        }
         _fullscreen = Button("Full screen", () => game.SetFullscreen(!game.Preferences.Fullscreen), "F11 or Alt+Enter"); actions.AddChild(_fullscreen);
         actions.AddChild(Button("UI", ToggleChrome, "Tab · show only the top store bar"));
         actions.AddChild(Button("Staff", ShowStaff));
@@ -67,13 +79,11 @@ public partial class StoreHud : CanvasLayer
         tools.AddChild(Button("Walls", () => game.SetTool("wall"), "Drag along the floor to draw walls"));
         tools.AddChild(Button("Windows", () => game.SetTool("window")));
         tools.AddChild(Button("Doors", () => game.SetTool("door")));
-        tools.AddChild(Button("Floors", () => game.SetFloor((game.FloorStyle + 1) % 3), "Click to cycle Oak / Marble / Dark tile. Then click floor tiles."));
+        tools.AddChild(Button("Floors", () => game.SetFloor((game.FloorStyle + 1) % 3), "Click to cycle Smoked oak / Pearl marble / Noir marble. Then click floor tiles."));
         tools.AddChild(Button("Erase wall", () => game.SetTool("erase")));
         tools.AddChild(Button("Cutaway", game.ToggleWalls));
         _undo = Button("Undo", game.Undo, "Ctrl+Z"); _redo = Button("Redo", game.Redo, "Ctrl+Y"); tools.AddChild(_undo); tools.AddChild(_redo);
         tools.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
-        foreach (var (text, speed) in new[] { ("Ⅱ", 0f), ("1×", 1f), ("3×", 3f) })
-        { var value = speed; var b = Button(text, () => game.SetSpeed(value)); tools.AddChild(b); _speed.Add(b); }
         var footer = Label("Floor: walk · Empty spot: stock · IJKL: move · Arrows: camera · F: follow · C: checkout · F11: full screen · M: mute · WASD: pan · Tab: UI · B: shelf deck · Space: pause", 12, new("35493c"));
         footer.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.BottomWide); footer.OffsetTop = -32; footer.OffsetBottom = -10; footer.HorizontalAlignment = HorizontalAlignment.Center; _root.AddChild(footer);
         RefreshCatalog(); RefreshInspector(); RefreshStats();
@@ -186,10 +196,10 @@ public partial class StoreHud : CanvasLayer
     { var label = Label(text, size, Muted); label.AutowrapMode = TextServer.AutowrapMode.WordSmart; label.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming; label.CustomMinimumSize = new(160, 0); return label; }
     private static void StyleButton(Button button, bool active = false)
     {
-        button.AddThemeStyleboxOverride("normal", Box(active ? Ink : new("e9e9df")));
-        button.AddThemeStyleboxOverride("hover", Box(active ? new("3a5e4d") : new("dedfd2")));
-        button.AddThemeStyleboxOverride("pressed", Box(new("bacdbb")));
-        button.AddThemeStyleboxOverride("disabled", Box(new("e8e7df")));
+        button.AddThemeStyleboxOverride("normal", Box(active ? Ink : new("e2e7ef")));
+        button.AddThemeStyleboxOverride("hover", Box(active ? new("324565") : new("d2dcec")));
+        button.AddThemeStyleboxOverride("pressed", Box(new("c2d0e7")));
+        button.AddThemeStyleboxOverride("disabled", Box(new("e8ebf0")));
         button.AddThemeColorOverride("font_color", active ? Paper : Ink);
         button.AddThemeColorOverride("font_hover_color", active ? Paper : Ink);
         button.AddThemeColorOverride("font_disabled_color", new("a4aaa0"));
@@ -216,7 +226,7 @@ public partial class StoreHud : CanvasLayer
         foreach (var p in Catalog.Products.Where(p => p.Category == _game.Category))
         {
             var product = p;
-            var card = new PanelContainer(); card.AddThemeStyleboxOverride("panel", Box(new("eeede4"))); _catalog.AddChild(card);
+            var card = new PanelContainer(); card.AddThemeStyleboxOverride("panel", Box(new("e9edf4"))); _catalog.AddChild(card);
             var col = new VBoxContainer(); col.AddThemeConstantOverride("separation", 5); card.AddChild(col);
             var picture = new TextureRect { CustomMinimumSize = new(180, 112), ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered, MouseFilter = Control.MouseFilterEnum.Ignore };
             col.AddChild(picture); _game.Pictures.Request(product, picture);
@@ -251,7 +261,7 @@ public partial class StoreHud : CanvasLayer
             if (_game.Tool == "floor")
             {
                 _inspector.AddChild(Label("Floor finish", 15));
-                foreach (var (name, index) in new[] { ("Oak · $8 / tile", 0), ("Marble · $8 / tile", 1), ("Dark tile · $8 / tile", 2) })
+                foreach (var (name, index) in new[] { ("Smoked oak · $8", 0), ("Pearl marble · $8", 1), ("Noir marble · $8", 2) })
                 { var selected = index; var b = Button(name, () => _game.SetFloor(selected)); StyleButton(b, _game.FloorStyle == index); _inspector.AddChild(b); }
             }
             return;
@@ -291,8 +301,8 @@ public partial class StoreHud : CanvasLayer
     private Button EditButton(string text, Action action) { var b = Button(text, action); b.Disabled = !_game.Editing; return b; }
     private void Swatches()
     {
-        var row = new HBoxContainer(); row.AddThemeConstantOverride("separation", 4); _inspector.AddChild(row);
-        for (var i = 0; i < 6; i++)
+        var row = new GridContainer { Columns = 5 }; row.AddThemeConstantOverride("h_separation", 6); row.AddThemeConstantOverride("v_separation", 6); _inspector.AddChild(row);
+        for (var i = 0; i < Catalog.Colors.Length; i++)
         {
             var index = i; var b = Button("", () => _game.SetColor(index), Catalog.ColorNames[i]); b.CustomMinimumSize = new(28, 29);
             var style = Box(new(Catalog.Colors[i]), 6); style.BorderColor = Accent; var active = (_game.Selected?.Color ?? _game.PaintColor) == i;
@@ -313,10 +323,12 @@ public partial class StoreHud : CanvasLayer
         _undo.Disabled = !_game.CanUndo; _redo.Disabled = !_game.CanRedo;
         _status.Text = _game.Status; _detail.Text = _game.StatusDetail;
         _status.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis; _detail.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-        _mode.Text = _game.Open ? $"TRADING · {_game.Shoppers.Count} GUESTS" : _game.Tool == "floor" ? new[] { "OAK FLOOR", "MARBLE FLOOR", "DARK TILE FLOOR" }[_game.FloorStyle] : "DESIGN STUDIO";
+        _mode.Text = _game.Open ? $"TRADING · {_game.Shoppers.Count} GUESTS" : _game.Tool == "floor" ? new[] { "SMOKED OAK", "PEARL MARBLE", "NOIR MARBLE" }[_game.FloorStyle] : "DESIGN STUDIO";
         if (_lastSpeed != _game.Speed)
         {
             for (var i = 0; i < _speed.Count; i++) StyleButton(_speed[i], _game.Speed == Speeds[i]);
+            _pause.Text = _game.Speed == 0 ? "Resume" : "Pause";
+            StyleButton(_pause, _game.Speed == 0);
             _lastSpeed = _game.Speed;
         }
     }

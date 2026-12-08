@@ -1,4 +1,4 @@
-# Electronics store · 0.1.7
+# Electronics store · 0.1.9
 
 ## Starting and building
 
@@ -12,13 +12,17 @@ Build/price edits need a closed shop with no customers or active deliveries. Eac
 
 ## Time, traffic and reputation
 
-The continuous 24-hour clock begins at 09:00. One store hour is 120 active simulation seconds: two real minutes at 1×, faster at 3×. Time advances while running, including closed hours. Pause stops it. No clock time or wages accrue while the application is closed.
+The continuous 24-hour clock begins at 09:00. One store hour is 120 active simulation seconds. Slow (0.6×) is the default and gives you 3 minutes 20 seconds per store hour. Medium (1×) takes 2 minutes and Fast (2×) takes 1 minute. Choose any pace using the three arrows in the top bar or 4/5/6. Space resumes the last selected pace after a pause. Time advances while running, including closed hours. Pause stops it. No clock time or wages accrue while the application is closed.
 
 Morning traffic is lighter; afternoons and evenings are busiest. Overnight, 22:00–06:00, demand is roughly one fifteenth of evening demand at the same reputation. At most six customers can be present. Entrance clearance prevents bursts. Reputation uses the last 20 departures: Happy contributes 1, Neutral 0.5, Disappointed 0; a new store starts at 50%. All-happy reputation has three times the arrival demand of all-disappointed reputation at the same hour.
 
 Roughly 86% of visitors plan one item, 12% up to two, and 2% up to three. Availability and buying decisions may shorten a basket. Displays empty immediately at pickup; each unpaid basket is independent of replacements. One checkout settles the basket at its agreed line-item prices. Units sold and transactions are separate totals.
 
-Customer morale uses real active queue seconds, independent of game speed. The first 60 seconds cause no loss; mood then declines through Neutral and becomes Disappointed after 80 seconds. Payment itself does not add queue time. Disappointed visitors leave unpaid and return their basket units as USED at wholesale cost. Occupied displays and paid deliveries are protected; returns wait in buffered stock. Fresh replacements restore normal retail prices. Sales assistance helps browsing without overriding queue morale.
+Customer morale uses real active queue seconds, independent of game speed. The bar starts draining after 60 seconds. Shoppers turn Neutral at 90 seconds, show a Leaving soon warning at 150 seconds, and abandon the line at 180 seconds. You can still check them out during that warning. Payment itself does not add queue time. Disappointed visitors leave unpaid and return their basket units as USED at wholesale cost. Occupied displays and paid deliveries are protected; returns wait in buffered stock. Fresh replacements restore normal retail prices. Sales assistance helps browsing without overriding queue morale.
+
+## Showroom finishes and lighting
+
+Warm plaster, navy lower walls and champagne trim frame the showroom. Choose smoked oak, pearl marble or noir marble with Floors. Existing floor indices still load. The ten finish swatches include Midnight, Petrol, Garnet and Champagne. The showroom uses the existing high-resolution material maps with mipmaps and world-aligned floor mapping so the grain and veining continue across tiles. The store clock shifts daylight through warmer afternoon tones and cooler night fill while the interior lights stay on.
 
 ## Two checkout registers
 
@@ -42,6 +46,6 @@ Game/F5 saves user://store.json and a previous-good .bak. Autosave runs every ac
 
 New Store and archive restoration archive the outgoing session first. Game lists the ten newest archives; older files remain in the user save folder's archives directory. Saves and preferences are outside Git. F9 loads immediately; menu loading asks for confirmation.
 
-Click floor or I/J/K/L moves the owner. She finishes an atomic customer/delivery before following the newest command. C chooses a free checkout; waiting customers never take over her movement. Tab/UI hides side/bottom panels while retaining the top bar. F11/Alt+Enter toggles fullscreen. F follows, 1/2/3 choose views, arrows/Q/E orbit, WASD pans, wheel/+/- zooms, Home resets, R rotates, Esc cancels and Space pauses. M mutes; Audio sets bus levels; F12 saves a screenshot. Characters retain procedural grounded walking, gestures, fictional chatter and facial poses.
+Click floor or I/J/K/L moves the owner. She finishes an atomic customer/delivery before following the newest command. C chooses a free checkout; waiting customers never take over her movement. Tab/UI hides side/bottom panels while retaining the top bar. F11/Alt+Enter toggles fullscreen. F follows, 1/2/3 choose views, arrows/Q/E orbit, WASD pans, wheel/+/- zooms, Home resets, R rotates, Esc cancels and Space pauses. M mutes; Audio sets bus levels; F12 saves a screenshot. Characters use individual walking paces and stride lengths, with ankle roll and upper-body counter-swing. The owner walks slightly faster than the quickest other character.
 
 There is no rent, tax, character-needs simulation, multiplayer, external model import, mod loader or expandable lot. Traffic/pricing/staffing are prototype balance. Unusual layouts and other GPUs need wider playtesting.

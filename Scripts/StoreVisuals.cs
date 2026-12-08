@@ -7,18 +7,28 @@ namespace BoomingStore;
 /// <summary>Original furniture geometry and a shared PBR palette. All dimensions are metres.</summary>
 public sealed class StoreVisuals
 {
-    public readonly StandardMaterial3D Oak = Texture("white_oak_veneer", "c9ac83");
-    public readonly StandardMaterial3D Floor = Texture("wood_floor", "c9b38d");
-    public readonly StandardMaterial3D Stone = Texture("marble_01", "e2dfd4");
-    public readonly StandardMaterial3D Plaster = Texture("white_plaster_02", "e4ddcd");
-    public readonly StandardMaterial3D Brass = Mat("b89a61", .28f, .72f);
-    public readonly StandardMaterial3D Dark = Mat("293d36", .7f);
+    public readonly StandardMaterial3D Oak = Texture("white_oak_veneer", "927a69");
+    public readonly StandardMaterial3D Floor = FloorFinish("wood_floor", "978675", .56f, .8f);
+    public readonly StandardMaterial3D Stone = FloorFinish("marble_01", "e9e9ee", .36f, .48f);
+    public readonly StandardMaterial3D Noir = FloorFinish("marble_01", "626977", .41f, .48f);
+    public readonly StandardMaterial3D Plaster = Mat("dedad6", .82f);
+    private readonly StandardMaterial3D _wallBase = Mat("303c51", .7f);
+    private readonly StandardMaterial3D _wallTrim = Mat("bba17c", .43f, .35f);
+    public readonly StandardMaterial3D Brass = Mat("c9a77b", .28f, .72f);
+    public readonly StandardMaterial3D Dark = Mat("192331", .7f);
     public readonly StandardMaterial3D Linen = Mat("ede1c7", .92f);
     public readonly StandardMaterial3D Soil = Mat("3b3026");
     public readonly StandardMaterial3D Leaf = Mat("426348", .7f);
     public readonly StandardMaterial3D Glass = new() { AlbedoColor = new Color(.7f, .85f, .85f, .16f),
         Transparency = BaseMaterial3D.TransparencyEnum.Alpha, Roughness = .12f, CullMode = BaseMaterial3D.CullModeEnum.Disabled };
     private readonly Dictionary<int, StandardMaterial3D> _colors = [];
+    internal CanvasLayer LabelLayer { get; set; } = null!;
+    internal Camera3D LabelCamera { get; set; } = null!;
+    private int _lightingMinute = -1;
+    private DirectionalLight3D _sun = null!;
+    private Godot.Environment _environment = null!;
+    private static readonly Color Daylight = new("fff3e0"), Evening = new("ffc79e"), Night = new("8ca8e2");
+    private static readonly Color DayAmbient = new("e2e8fb"), NightAmbient = new("aebad9");
     public static StandardMaterial3D Mat(string hex, float roughness = .65f, float metallic = 0) =>
         new() { AlbedoColor = new Color(hex), Roughness = roughness, Metallic = metallic };
     private static StandardMaterial3D Texture(string folder, string color) => new()
@@ -29,6 +39,15 @@ public sealed class StoreVisuals
         RoughnessTextureChannel = BaseMaterial3D.TextureChannel.Red, Roughness = .85f,
         TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic
     };
+    private static StandardMaterial3D FloorFinish(string folder, string tint, float roughness, float repeatsPerMetre)
+    {
+        var material = Texture(folder, tint);
+        material.Roughness = roughness;
+        material.Uv1Triplanar = true;
+        material.Uv1WorldTriplanar = true;
+        material.Uv1Scale = Vector3.One * repeatsPerMetre;
+        return material;
+    }
     public StandardMaterial3D Color(int index)
     {
         if (!_colors.TryGetValue(index, out var m)) _colors[index] = m = Mat(Catalog.Colors[index], .6f);
@@ -37,10 +56,10 @@ public sealed class StoreVisuals
 
     public void BuildSurroundings(Node3D root)
     {
-        Box(root, "Garden", new(60, .18f, 60), new(0, -.3f, 0), Mat("71806a"));
-        RoundedBox(root, "Foundation", new(12.4f, .3f, 10.4f), new(0, -.18f, 0), Mat("d5cdb9"), .06f);
-        Box(root, "Sidewalk", new(22, .12f, 2.5f), new(0, -.16f, 6.5f), Mat("c9c5b9"));
-        Box(root, "Street", new(60, .08f, 5), new(0, -.22f, 10), Mat("686e6c"));
+        Box(root, "Garden", new(60, .18f, 60), new(0, -.3f, 0), Mat("626c7d"));
+        RoundedBox(root, "Foundation", new(12.4f, .3f, 10.4f), new(0, -.18f, 0), Mat("cbcbd1"), .06f);
+        Box(root, "Sidewalk", new(22, .12f, 2.5f), new(0, -.16f, 6.5f), Mat("a4aabc"));
+        Box(root, "Street", new(60, .08f, 5), new(0, -.22f, 10), Mat("515a6b"));
         for (var x = -16; x <= 16; x += 4)
             Box(root, "RoadMarking", new(1.8f, .01f, .09f), new(x, -.17f, 10), Linen);
         for (var x = -9; x <= 9; x += 18)
@@ -51,27 +70,43 @@ public sealed class StoreVisuals
         }
         var env = new WorldEnvironment { Environment = new Godot.Environment
         {
-            BackgroundMode = Godot.Environment.BGMode.Color, BackgroundColor = new("b5c6c5"),
-            AmbientLightSource = Godot.Environment.AmbientSource.Color, AmbientLightColor = new("d5e1dc"), AmbientLightEnergy = .65f,
+            BackgroundMode = Godot.Environment.BGMode.Color, BackgroundColor = new("b1bdcf"),
+            AmbientLightSource = Godot.Environment.AmbientSource.Color, AmbientLightColor = new("e2e8fb"), AmbientLightEnergy = .65f,
             ReflectedLightSource = Godot.Environment.ReflectionSource.Disabled,
             TonemapMode = Godot.Environment.ToneMapper.Filmic, TonemapExposure = 1,
-            SsaoEnabled = true, SsaoRadius = .65f, SsaoIntensity = 1.5f,
+            SsaoEnabled = true, SsaoRadius = .65f, SsaoIntensity = 1.1f,
             SsilEnabled = false, GlowEnabled = true, GlowIntensity = .15f
         }};
-        root.AddChild(env);
-        root.AddChild(new DirectionalLight3D { Name = "AfternoonSun", RotationDegrees = new(-55, -28, 0),
+        root.AddChild(env); _environment = env.Environment;
+        _sun = new DirectionalLight3D { Name = "AfternoonSun", RotationDegrees = new(-55, -28, 0),
             LightColor = new("fff1dc"), LightEnergy = 1.2f, ShadowEnabled = true,
-            DirectionalShadowMaxDistance = 50, ShadowBias = .04f });
+            DirectionalShadowMaxDistance = 50, ShadowBias = .04f };
+        root.AddChild(_sun);
         for (var x = -4; x <= 4; x += 4)
-            root.AddChild(new OmniLight3D { Position = new(x, 3.2f, -1), LightColor = new("ffe5ba"),
-                LightEnergy = .65f, OmniRange = 6, ShadowEnabled = false });
+            foreach (var z in new[] { -2.4f, 2.4f })
+                root.AddChild(new OmniLight3D { Position = new(x, 3.2f, z), LightColor = new("fff0db"),
+                    LightEnergy = .58f, OmniRange = 5.5f, ShadowEnabled = false });
+    }
+    public void UpdateLighting(double hour)
+    {
+        var minute = (int)(hour * 60);
+        if (_lightingMinute == minute) return;
+        _lightingMinute = minute;
+        var morning = Mathf.SmoothStep(6f, 9f, (float)hour);
+        var dusk = Mathf.SmoothStep(16.5f, 20.5f, (float)hour);
+        var night = 1 - morning * (1 - dusk);
+        var warmth = Mathf.SmoothStep(15f, 18f, (float)hour) * (1 - dusk);
+        _sun.LightColor = Daylight.Lerp(Evening, warmth).Lerp(Night, night);
+        _sun.LightEnergy = Mathf.Lerp(1.22f, .21f, night);
+        _environment.AmbientLightColor = DayAmbient.Lerp(NightAmbient, night);
+        _environment.AmbientLightEnergy = Mathf.Lerp(.67f, .52f, night);
     }
     public void Floors(Node3D root, StoreState state, bool grid)
     {
         for (var z = 0; z < 10; z++) for (var x = 0; x < 12; x++)
         {
             var type = state.Floors[z * 12 + x];
-            Box(root, "Floor", new(grid ? .985f : 1, .07f, grid ? .985f : 1), new(x - 5.5f, -.035f, z - 4.5f), type == 0 ? Floor : type == 1 ? Stone : Dark);
+            Box(root, "Floor", new(grid ? .985f : 1, .07f, grid ? .985f : 1), new(x - 5.5f, -.035f, z - 4.5f), type == 0 ? Floor : type == 1 ? Stone : Noir);
         }
     }
     public Node3D Wall(Node3D root, StoreWall w, bool cut)
@@ -80,7 +115,12 @@ public sealed class StoreVisuals
         if (!w.AlongX) n.RotationDegrees = new(0, 90, 0);
         var material = w.Color == 0 ? Plaster : Color(w.Color);
         if (cut) { Box(n, "CutEdge", new(1, .12f, .13f), new(0, .06f, 0), material); return n; }
-        if (w.Kind == "wall") Box(n, "Plaster", new(1, 2.8f, .13f), new(0, 1.4f, 0), material);
+        if (w.Kind == "wall")
+        {
+            Box(n, "Plaster", new(1, 2.8f, .13f), new(0, 1.4f, 0), material);
+            Box(n, "LowerWall", new(1, .89f, .146f), new(0, .445f, 0), _wallBase);
+            Box(n, "ChampagneTrim", new(1, .018f, .153f), new(0, .9f, 0), _wallTrim);
+        }
         else
         {
             Box(n, "Lintel", new(1, .36f, .16f), new(0, 2.62f, 0), material);
@@ -93,7 +133,7 @@ public sealed class StoreVisuals
             }
             else Rod(n, "DoorHandle", new(.32f, .98f, .12f), new(.32f, 1.22f, .12f), .014f, Brass);
         }
-        Box(n, "Skirting", new(1, .1f, .17f), new(0, .05f, 0), Oak);
+        Box(n, "Skirting", new(1, .1f, .17f), new(0, .05f, 0), _wallBase);
         return n;
     }
     public Node3D Item(Node3D parent, StoreItem item, bool preview = false)
@@ -103,9 +143,7 @@ public sealed class StoreVisuals
         if (!preview && item.Stock == 0)
         {
             Selection(n, new StoreItem { Kind = item.Kind, X = 0, Y = 0, Z = 0, Rotation = 0 }, "ba9160");
-            var vacant = Text(n, "EmptySpot", "EMPTY · CLICK TO STOCK", new(0, .13f, 0), .0025f, new("986541"), 24);
-            vacant.Billboard = BaseMaterial3D.BillboardModeEnum.Enabled;
-            vacant.OutlineSize = 5; vacant.OutlineModulate = new("fff4df");
+            FloatingLabel.Create(n, LabelLayer, LabelCamera, "EmptySpot", "Empty · click to stock", new(0, .13f, 0), 12);
             return n;
         }
         var c = Color(item.Color);
@@ -186,7 +224,7 @@ public sealed class StoreVisuals
                     RoundedBox(n, "Door", new(.45f, 1.62f, .035f), new(x, .87f, .36f), Oak);
                     Rod(n, "Handle", new(x > 0 ? .05f : -.05f, .8f, .40f), new(x > 0 ? .05f : -.05f, 1.05f, .40f), .012f, Brass);
                 }
-                Text(n, "SupplySign", "SUPPLIES", new(0, 1.92f, 0), .004f, Dark.AlbedoColor, 30).Billboard = BaseMaterial3D.BillboardModeEnum.Enabled;
+                if (!preview) FloatingLabel.Create(n, LabelLayer, LabelCamera, "SupplySign", "Supplies", new(0, 1.92f, 0), 12);
                 break;
             case "checkout":
                 RoundedBox(n, "Counter", new(1.8f, .94f, .9f), new(0, .47f, 0), c, .025f);
@@ -199,18 +237,16 @@ public sealed class StoreVisuals
         }
         if (!preview && item.Kind == "checkout")
         {
-            var sign = Text(n, "RegisterSign", item.CheckoutOpen ? "OPEN" : "CLOSED", new(-.35f, 1.24f, .25f), .0035f,
-                new(item.CheckoutOpen ? "4eaf7d" : "bf745e"), 36); sign.Billboard = BaseMaterial3D.BillboardModeEnum.Enabled;
-            sign.OutlineSize = 6; sign.OutlineModulate = new("fff5e9");
+            var sign = FloatingLabel.Create(n, LabelLayer, LabelCamera, "RegisterSign",
+                item.CheckoutOpen ? "OPEN" : "CLOSED", new(-.35f, 1.24f, .25f));
+            sign.SetTextColor(new Color(item.CheckoutOpen ? "9aebbe" : "ffb5a0"));
         }
         if (!preview && item.ForSale)
         {
             var y = item.Kind switch { "chair" => .98f, "plant" => 1.95f, "lamp" => 1.95f, "vase" => .62f, "shelf" => 2.3f, "checkout" => 1.5f, _ => .4f };
             if (item.Product.Electronics) y = item.Product.Height + .12f;
-            var tag = Text(n, "Price", $"${item.Price:0}" + (item.Used ? " · USED" : ""), new(0, y, 0), .004f,
-                new("224b3c"), 28);
-            tag.Billboard = BaseMaterial3D.BillboardModeEnum.Enabled;
-            tag.OutlineSize = 5; tag.OutlineModulate = new("f5f1e7");
+            FloatingLabel.Create(n, LabelLayer, LabelCamera, "Price",
+                $"${item.Price:0}" + (item.Used ? " · USED" : ""), new(0, y, 0), 13);
         }
         return n;
     }

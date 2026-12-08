@@ -18,6 +18,17 @@ public static class FoundationChecks
         try
         {
             GD.Seed(42);
+            Check(game.Speed == StoreGame.SlowSpeed, "New store did not start at Slow.");
+            foreach (var (key, speed) in new[] { (Key.Key4, StoreGame.SlowSpeed), (Key.Key5, StoreGame.MediumSpeed), (Key.Key6, StoreGame.FastSpeed) })
+            {
+                game._UnhandledInput(new InputEventKey { Keycode = key, Pressed = true });
+                Check(game.Speed == speed, "Speed shortcut did not select its pace.");
+                game.TogglePause();
+                Check(game.Speed == 0 && game.Audio.IsPaused, "Pause did not stop the simulation and audio.");
+                game.TogglePause();
+                Check(game.Speed == speed && !game.Audio.IsPaused, "Resume did not restore the previous pace.");
+            }
+            game.SetSpeed(StoreGame.SlowSpeed);
             Check(game.Editing && !game.Open, "Starter shop must be closed and editable.");
             Check(game.State.Items.Count == 0 && game.State.Cash == 10000, "New electronics store must be empty with $10,000.");
             game.FurnishReviewStore();
@@ -93,9 +104,9 @@ public static class FoundationChecks
 
             var initialCash = game.State.Cash;
             var initialStock = game.State.Items.ToDictionary(i => i.Id, i => i.Stock);
-            game.SetSpeed(0);
+            game.SetSpeed(StoreGame.SlowSpeed); game.SetSpeed(0);
             game.ToggleOpen(); Check(game.Open && !game.Editing, "Starter shop did not open.");
-            Check(game.Speed == 1 && !game.Audio.IsPaused, "Opening a paused store did not resume its audio and tasks together.");
+            Check(game.Speed == StoreGame.SlowSpeed && !game.Audio.IsPaused, "Opening a paused store did not resume its audio and tasks together.");
 
             game.Select(game.State.Items.Single(i => i.Id == id));
             var before = game.State.Serialize(); game.Rotate();
@@ -173,7 +184,7 @@ public static class FoundationChecks
             Check(game.State.Sales >= 3, "Live shoppers failed to complete three purchases before timeout.");
             game.SetSpeed(0);
             game.ToggleOpen(); Check(!game.Open, "Closing did not stop new arrivals.");
-            Check(game.Speed == 1 && !game.Audio.IsPaused, "Closing a paused store did not resume its audio and tasks together.");
+            Check(game.Speed == 3 && !game.Audio.IsPaused, "Closing a paused store did not resume its audio and tasks together.");
             for (var frame = 0; frame < 6000 && !game.Editing; frame++) await Frame();
             await Frame(); await Frame();
             Check(game.Editing && game.Shoppers.Count == 0 && game.Queue.Count == 0, "Shoppers or queue failed to drain after closing: " + string.Join("; ", game.Shoppers.Select(s => $"{s.State} at {s.Position}, destination {s.Destination}, walking {s.IsWalking}")) + $"; keeper {game.Keeper.Actor.Position}");
@@ -271,7 +282,9 @@ public static class FoundationChecks
             Check(queued != null, "No live cart was available for the morale test.");
             var cartItem = queued!.Choice!; var salesBeforeAbandon = game.State.Sales;
             Check(cartItem.Stock == 0, "Customer pickup did not immediately empty its display.");
-            queued.Morale.Advance(81, true); await Frame(); await Frame();
+            queued.Morale.Advance(CustomerMorale.DisappointedStarts, true); await Frame(); await Frame();
+            Check(queued.State == Shopper.Activity.Queueing, "Disappointed shopper left before the warning window.");
+            queued.Morale.Advance(CustomerMorale.LeavesAt - CustomerMorale.DisappointedStarts, true); await Frame(); await Frame();
             Check(queued.State == Shopper.Activity.Leaving && !game.Queue.Contains(queued) && game.State.Sales == salesBeforeAbandon,
                 "Disappointed customer did not leave without paying.");
             Check(cartItem.Stock == 1 && cartItem.Used && cartItem.Price == cartItem.Product.Cost,
@@ -299,8 +312,8 @@ public static class FoundationChecks
             Check(game.Staff.Dismiss(2) && game.State.Employees.Count == 2, "Idle employee could not be dismissed.");
             var morale = new CustomerMorale(); morale.Advance(100, false); morale.Advance(60, true);
             Check(morale.Value == 1, "Morale declined before a real minute of queue time.");
-            morale.Advance(15, true); Check(morale.Mood == CustomerMood.Neutral, "Morale skipped neutral.");
-            morale.Advance(6, true); Check(morale.Mood == CustomerMood.Disappointed, "Long queue did not disappoint.");
+            morale.Advance(45, true); Check(morale.Mood == CustomerMood.Neutral, "Morale skipped neutral.");
+            morale.Advance(46, true); Check(morale.Mood == CustomerMood.Disappointed, "Long queue did not disappoint.");
             GD.Print("FOUNDATION_CHECKS complete");
             await ElectronicsChecks.Run(game, Check);
             GD.Print($"SCENE_CHECKS passed={passed} sales={game.State.Sales} revenue={game.State.Revenue}");

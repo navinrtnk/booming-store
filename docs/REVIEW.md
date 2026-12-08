@@ -1,3 +1,11 @@
+# Showroom review · 0.1.9
+
+The final review passed 128 unit tests and 169 Godot scene checks, including individual walking speeds, the owner's faster pace, and the warning before a shopper abandons checkout. Floating labels skip position writes when the projected pixel stays the same. Morale labels update their color only when the mood changes.
+
+The .NET build completed with zero warnings and errors. All 127 unit tests and 168 Godot scene checks passed. The new scene checks cover the Slow default, direct speed selection, audio pause, and resuming the selected pace. The run also exercised payroll, inventory, saving and parallel checkout.
+
+The showroom uses existing high-resolution material maps with mipmaps, continuous world-aligned wood and marble, new accent colors, and clock-driven lighting. The wall treatment uses warm plaster, navy lower panels and slim champagne trim. Floating labels are projected onto the 2D canvas after movement and camera updates so the 3D temporal filter does not blur them.
+
 # Electronics review · 0.1.7
 
 Reviewed on Windows with Godot 4.7.2 .NET and Intel Graphics.
