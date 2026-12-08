@@ -15,6 +15,11 @@ public partial class PersonActor : Node3D
     public Vector3? AttentionTarget { get; set; }
     public Vector3? ReachTarget { get; set; }
     public float GestureAmount { get; set; }
+    public Vector3? CarryTarget { get; set; }
+    private bool _ambient, _scriptedCourse;
+    private RivalShowroom? _showroom;
+    private float _poseSeconds, _motionSeconds, _frameSeconds;
+    private Vector3 _poseBody;
     public bool CarryingStock { get; private set; }
     public bool HasBasket { get; set; }
     protected bool _bought;
@@ -23,7 +28,7 @@ public partial class PersonActor : Node3D
     private MeshInstance3D? _flowingHair;
     private readonly PersonExpression _expression = new();
     private PersonExpression.Pose _social;
-    private PersonVoice _voice = null!;
+    private PersonVoice? _voice;
     private float _stepCooldown, _lastStepTravel;
     public bool IsSpeaking => _voice?.IsSpeaking == true;
     public float MouthAmount => _voice?.MouthAmount ?? 0;
@@ -45,11 +50,11 @@ public partial class PersonActor : Node3D
     private sealed record ArmRig(int Upper, int Lower, int Wrist, Vector3 Shoulder, Vector3 Elbow, Vector3 Hand);
     private static readonly string[] Models = ["gentleman_a", "woman_a", "gentleman_b", "woman_b", "woman_c"];
     private static readonly PackedScene[] Scenes = Models.Select(m => GD.Load<PackedScene>($"res://Assets/Customer/Avatars/{m}.glb")).ToArray();
-    public void Build(StoreGame game, int profile, bool shopkeeper = false)
+    public void Build(StoreGame game, int profile, bool shopkeeper = false, bool ambient = false)
     {
-        _game = game; IsShopkeeper = shopkeeper; _personality = profile;
+        _game = game; IsShopkeeper = shopkeeper; _personality = profile; _ambient = ambient; _showroom = GetParent() as RivalShowroom;
         _walkSpeed = ShopperMotion.CruiseSpeed(profile, shopkeeper);
-        _cadenceScale = ShopperMotion.CadenceScale(profile);
+        _cadenceScale = ShopperMotion.CadenceScale(profile) * (shopkeeper ? 1.14f : 1.06f);
         _clock = profile * 1.73f;
         _visual = (shopkeeper ? GD.Load<PackedScene>("res://Assets/Customer/Avatars/shopkeeper.glb") : Scenes[profile % Scenes.Length]).Instantiate<Node3D>(); AddChild(_visual);
         _flowingHair = _visual.FindChild("FlowingHair", true, false) as MeshInstance3D;
@@ -71,7 +76,9 @@ public partial class PersonActor : Node3D
                 if (mesh.Mesh.SurfaceGetMaterial(i) is not StandardMaterial3D source) continue;
                 var m = (StandardMaterial3D)source.Duplicate();
                 m.TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic;
-                if (mesh.Name == "Clothing") m.AlbedoColor = new Color(shopkeeper ? "a0b79c" : Catalog.Colors[(profile + 1) % 6]);
+                if (mesh.Name == "Clothing")
+                    m.AlbedoColor = new Color(shopkeeper ? "a0b79c" :
+                        Name == "RivalCashier" || Name == "RivalSalesAssociate" ? (profile % 2 == 0 ? "365a71" : "846c56") : Catalog.Colors[(profile + 1) % 10]);
                 if (mesh.Name == "Skin") { m.Roughness = .58f; m.SubsurfScatterEnabled = RenderingServer.GetCurrentRenderingMethod() == "forward_plus"; m.SubsurfScatterStrength = .08f; m.SubsurfScatterSkinMode = true; }
                 if (mesh.Name == "Eyes") m.Roughness = .18f;
                 mesh.SetSurfaceOverrideMaterial(i, m);
@@ -81,15 +88,15 @@ public partial class PersonActor : Node3D
         {
             var bone = _bones["foot_" + side];
             var attach = new BoneAttachment3D { BoneIdx = bone }; _rig.AddChild(attach);
-            Geometry.RoundedBox(attach, "Shoe", shopkeeper ? new(.10f, .055f, .225f) : new(.11f, .08f, .25f),
-                new(0, -.035f, .065f), StoreVisuals.Mat(shopkeeper ? "785d49" : "343431"), .025f);
+            Geometry.RoundedBox(attach, "Shoe", shopkeeper ? new(.10f, .055f, .225f) : new(.105f, .057f, .226f),
+                new(0, -.032f, .059f), StoreVisuals.Mat(shopkeeper ? "785d49" : "343431"), .025f);
         }
         var hand = new BoneAttachment3D { BoneIdx = _bones["wrist_L"] }; _rig.AddChild(hand);
         _bag = Geometry.Group(hand, "ShoppingBag", new(0, -.22f, .01f));
         Geometry.RoundedBox(_bag, "Paper", new(.23f, .3f, .12f), Vector3.Zero, StoreVisuals.Mat("bd9c72"), .008f);
         var ring = Geometry.Ring(_bag, "Handle", .065f, .005f, new(0, .17f, 0), StoreVisuals.Mat("765b3e")); ring.RotationDegrees = new(90, 0, 0);
         _bag.Visible = false;
-        _thought = FloatingLabel.Create(this, game.FloatingLabels, game.Camera, "Thought", "", new(0, 2.02f, 0), 13);
+        if (!ambient) _thought = FloatingLabel.Create(this, game.FloatingLabels, game.Camera, "Thought", "", new(0, 2.02f, 0), 13);
         Position = _game.Navigation.Entrance; _routePosition = Position;
         Rotation = new(0, Mathf.Atan2(-Position.X, -Position.Z), 0); _previousYaw = Rotation.Y;
         _leftArm = MakeArm("L"); _rightArm = MakeArm("R");
@@ -108,13 +115,13 @@ public partial class PersonActor : Node3D
         Geometry.Box(_cargo, "Tape", new(.04f, .004f, .3f), new(0, .132f, 0), StoreVisuals.Mat("e5d8b8"));
         _cargoText = Geometry.Text(_cargo, "Contents", "", new(0, 0, .153f), .0015f, new("354c3f"), 22);
         _cargo.Visible = false;
-        _voice = new PersonVoice(this, game.Audio, profile, shopkeeper);
+        if (!ambient) _voice = new PersonVoice(this, game.Audio, profile, shopkeeper);
         Animate(0, 0);
     }
     public void React(PersonBeat beat, Vector3? target = null, VoiceLine? line = null, float delay = 0)
     {
         _expression.Start(beat, target); ExpressionsStarted++;
-        _voice.Request(line, delay);
+        _voice?.Request(line, delay);
     }
     public void PauseVoice(bool paused) => _voice?.SetPaused(paused);
     public void StopVoice() => _voice?.Stop();
@@ -123,18 +130,27 @@ public partial class PersonActor : Node3D
     {
         _expression.Advance(realDelta); _social = _expression.Sample(IsShopkeeper);
         _stepCooldown = Mathf.Max(0, _stepCooldown - realDelta);
-        _voice.Advance(realDelta);
+        _voice?.Advance(realDelta);
     }
     public override void _Process(double delta)
     {
-        var dt = Mathf.Min((float)delta, .1f) * _game.Speed;
-        Animate(dt, StepPerson(dt), _game.Speed == 0 ? 0 : Mathf.Min((float)delta, .1f));
+        var real = Mathf.Min((float)delta, .1f);
+        var dt = ShopperMotion.WalkingTime(real, _game.Speed);
+        var walking = StepPerson(dt);
+        if (!_ambient) { Animate(dt, walking, dt > 0 ? real : 0); return; }
+        if (dt <= 0) return;
+        _poseSeconds += dt; _motionSeconds += walking * dt; _frameSeconds += real;
+        if (_frameSeconds < 1f / 30 - .0001f) return;
+        var view = _game.Camera;
+        if (!view.IsPositionInFrustum(GlobalPosition + Vector3.Up) && _frameSeconds < .18f) return;
+        Animate(_poseSeconds, _motionSeconds / _poseSeconds, _frameSeconds);
+        _poseSeconds = _motionSeconds = _frameSeconds = 0;
     }
     protected float StepPerson(float dt)
     {
         _clock += dt;
         if (dt <= 0) return 0;
-        if (IsWalking && _routeRevision != _game.Navigation.Revision && _destination is { } goal) WalkTo(goal);
+        if (!_scriptedCourse && IsWalking && _routeRevision != _game.Navigation.Revision && _destination is { } goal) WalkTo(goal);
         var previous = Position;
         if (IsWalking) Move(dt);
         else
@@ -142,18 +158,22 @@ public partial class PersonActor : Node3D
             _moveSpeed = Mathf.MoveToward(_moveSpeed, 0, dt * 3.8f);
             _laneOffset = _laneOffset.MoveToward(Vector3.Zero, dt * .2f);
             var settled = _routePosition + _laneOffset;
-            if (_game.Navigation.CanStep(Position, settled)) Position = settled;
+            if (CanStep(Position, settled)) Position = settled;
         }
         var distance = Position.DistanceTo(previous); _travel += distance;
-        if (_travel - _lastStepTravel >= ShopperMotion.StrideLength * _strideScale * _cadenceScale * .5f && _stepCooldown <= 0)
+        if (!_ambient && _travel - _lastStepTravel >= ShopperMotion.StrideLength * _strideScale * _cadenceScale * .5f && _stepCooldown <= 0)
         { _game.Audio.Play(ShopSound.Step, Position); _lastStepTravel = _travel; _stepCooldown = .13f; }
-        return Mathf.Clamp(distance / (dt * _walkSpeed), 0, 1);
+        return Mathf.Clamp(distance / (dt * _walkSpeed * .82f), 0, 1);
     }
     public void PlaceAt(Vector3 position)
     { Position = position; _routePosition = position; _laneOffset = Vector3.Zero; _path.Clear(); _destination = null; _moveSpeed = 0; RouteFailed = false; }
     public bool ConsumeRouteFailure() { var failed = RouteFailed; RouteFailed = false; return failed; }
     public void Stop() => PlaceAt(Position);
-    public void Say(string text) => _thought.Text = text;
+    internal void OrientToward(Vector3 target) { var d = target - Position; Rotation = new(0, Mathf.Atan2(d.X, d.Z), 0); }
+    internal void MarkPurchased() { HasBasket = false; _bought = true; }
+    internal void ResetPurchase() { HasBasket = false; _bought = false; }
+    public void Say(string text) { if (!_ambient) _thought.Text = text; }
+    protected void SetThoughtColor(Color color) { if (!_ambient) _thought.SetTextColor(color); }
     public void SetCargo(string? contents)
     { CarryingStock = contents != null; _cargoText.Text = contents ?? ""; }
     private ArmRig MakeArm(string side)
@@ -173,10 +193,11 @@ public partial class PersonActor : Node3D
         hand = hand.Lerp(waveTarget, wave);
         var explain = _social.Explain * socialWeight;
         hand += new Vector3((right ? -.02f : .02f), .13f + Mathf.Sin(_expression.Age * 5 + (right ? 0 : 1.6f)) * .035f, .16f) * explain;
-        hand = hand.Lerp(new Vector3((right ? -.19f : .19f) * _strideScale, 1.04f * _strideScale, .34f), _carryBlend);
+        var hold = _cargo.Position + new Vector3((right ? -.19f : .19f), -.035f, .025f);
+        hand = hand.Lerp(hold - _poseBody, _carryBlend);
         if (right && GestureAmount > 0)
         {
-            var target = ReachTarget is { } world ? ToLocal(world) + Vector3.Up * _groundOffset : arm.Hand + new Vector3(-.03f, .12f, .18f);
+            var target = ReachTarget is { } world ? ToLocal(world) + Vector3.Up * _groundOffset - _poseBody : arm.Hand + new Vector3(-.03f, .12f, .18f);
             hand = hand.Lerp(target, GestureAmount);
         }
         var pose = PersonPose.SolveArm(arm.Shoulder, arm.Elbow, arm.Hand, hand);
@@ -189,28 +210,37 @@ public partial class PersonActor : Node3D
     private void Move(float dt)
     {
         var direction = (_path.Peek() - _routePosition).Normalized();
-        var desiredSpeed = Mathf.Min(_walkSpeed, Mathf.Sqrt(2 * 3.8f * _remainingDistance));
+        var acceleration = IsShopkeeper ? 5.5f : 3.8f;
+        var desiredSpeed = Mathf.Min(_walkSpeed, Mathf.Sqrt(2 * acceleration * _remainingDistance));
         var heading = Mathf.Atan2(direction.X, direction.Z);
         var turn = Mathf.Abs(Mathf.AngleDifference(Rotation.Y, heading));
-        desiredSpeed *= Mathf.Lerp(1, .28f, Mathf.Clamp(turn / Mathf.Pi, 0, 1));
+        desiredSpeed *= 1 - .62f * Mathf.SmoothStep(.55f, Mathf.Pi, turn);
         var lane = Vector3.Zero;
-        foreach (var other in _game.People)
+        if (!_ambient || _showroom != null)
         {
-            if (other == this || other.Finished) continue;
-            var offset = other.Position - Position; offset.Y = 0;
-            var distance = offset.Length();
-            if (distance >= .95f || distance < .01f || direction.Dot(offset / distance) < .25f) continue;
-            var otherForward = new Vector3(Mathf.Sin(other.Rotation.Y), 0, Mathf.Cos(other.Rotation.Y));
-            if ((!other.IsWalking && _destination is { } goal && goal.DistanceTo(other.Position) > .5f) ||
-                other.IsWalking && direction.Dot(otherForward) < .2f)
+            var nearestPeople = _showroom?.MovingArea ?? _game.People;
+            var closest = 1.05f;
+            foreach (var other in nearestPeople)
             {
-                var side = Vector3.Up.Cross(direction) * .45f;
-                if (!_game.Navigation.CanStep(_routePosition, _routePosition + side)) side = -side;
-                lane = side; desiredSpeed *= .65f;
+                if (other == this || other.Finished) continue;
+                var offset = other.Position - Position;
+                var distance = offset.Length();
+                if (distance >= closest || distance < .01f || direction.Dot(offset / distance) < .48f) continue;
+                closest = distance;
+                var otherForward = new Vector3(Mathf.Sin(other.Rotation.Y), 0, Mathf.Cos(other.Rotation.Y));
+                var passing = other.IsWalking ? direction.Dot(otherForward) < .45f :
+                    _destination is { } goal && goal.DistanceTo(other.Position) > .58f;
+                var side = Vector3.Up.Cross(direction) * (_ambient ? .19f : .35f);
+                if (passing && !CanStep(_routePosition, _routePosition + side)) side = -side;
+                lane = passing && CanStep(_routePosition, _routePosition + side) ? side : Vector3.Zero;
             }
-            else desiredSpeed *= Mathf.Clamp((distance - .34f) / .36f, 0, 1);
+            if (closest < 1.05f)
+            {
+                var minimum = lane.IsZeroApprox() ? .32f : .72f;
+                desiredSpeed *= Mathf.Lerp(minimum, 1, Mathf.SmoothStep(.35f, 1.05f, closest));
+            }
         }
-        _moveSpeed = Mathf.MoveToward(_moveSpeed, desiredSpeed, dt * 3.8f);
+        _moveSpeed = Mathf.MoveToward(_moveSpeed, desiredSpeed, dt * acceleration);
         var budget = _moveSpeed * dt;
         while (_path.Count > 0 && budget > 0)
         {
@@ -221,25 +251,40 @@ public partial class PersonActor : Node3D
         lane *= Mathf.Clamp(_remainingDistance / .7f, 0, 1);
         _laneOffset = _laneOffset.Lerp(lane, 1 - Mathf.Exp(-5 * dt));
         var candidate = _routePosition + _laneOffset;
-        if (_game.Navigation.CanStep(Position, candidate)) Position = candidate;
-        else if (_game.Navigation.CanStep(Position, _routePosition)) { Position = _routePosition; _laneOffset = Vector3.Zero; }
+        if (CanStep(Position, candidate)) Position = candidate;
+        else if (CanStep(Position, _routePosition)) { Position = _routePosition; _laneOffset = Vector3.Zero; }
         else if (_destination is { } goal) { WalkTo(goal); _moveSpeed = 0; }
-        Rotation = new(0, Mathf.LerpAngle(Rotation.Y, heading, 1 - Mathf.Exp(-4 * dt)), 0);
+        Rotation = new(0, Mathf.LerpAngle(Rotation.Y, heading, 1 - Mathf.Exp(-(IsShopkeeper ? 8 : 6) * dt)), 0);
     }
+    private bool CanStep(Vector3 from, Vector3 to) => _scriptedCourse || _game.Navigation.CanStep(from, to);
+
     public bool WalkTo(Vector3 target)
     {
-        _path.Clear(); RouteFailed = false; _routeRevision = _game.Navigation.Revision; var path = _game.Navigation.Path(Position, target);
-        if (path == null) { RouteFailed = true; return false; }
-        if (path.Count == 0 && Position.DistanceTo(target) > .01f) path.Add(target);
+        _scriptedCourse = false;
+        _routeRevision = _game.Navigation.Revision;
+        var path = _game.Navigation.Path(Position, target);
+        if (path == null) { _path.Clear(); _destination = null; RouteFailed = true; return false; }
+        Follow(ShopperMotion.RoundCorners(Position, path, _game.Navigation.IsSegmentClear), target);
+        return true;
+    }
+    internal void WalkCourse(params Vector3[] course)
+    {
+        _scriptedCourse = true;
+        Follow(ShopperMotion.RoundCorners(Position, course), course[^1]);
+    }
+
+    private void Follow(IEnumerable<Vector3> course, Vector3 target)
+    {
+        _path.Clear(); RouteFailed = false;
         _routePosition = Position; _laneOffset = Vector3.Zero; _remainingDistance = 0; _destination = target;
         var previous = Position;
-        foreach (var point in ShopperMotion.RoundCorners(Position, path, _game.Navigation.IsSegmentClear))
+        foreach (var point in course)
         {
             if (previous.DistanceTo(point) < .001f) continue;
             _path.Enqueue(point); _remainingDistance += previous.DistanceTo(point); previous = point;
         }
-        return true;
     }
+    internal void FaceWorld(Vector3 point, float dt) => Face(GetParentNode3D()?.ToLocal(point) ?? point, dt);
     public void Face(Vector3 point, float dt)
     { var d = point - Position; Rotation = new(0, Mathf.LerpAngle(Rotation.Y, Mathf.Atan2(d.X, d.Z), 1 - Mathf.Exp(-3 * dt)), 0); }
     private void Pose(string name, Vector3 euler) { if (_bones.TryGetValue(name, out var b)) _rig.SetBonePoseRotation(b, Basis.FromEuler(euler).GetRotationQuaternion()); }
@@ -281,6 +326,10 @@ public partial class PersonActor : Node3D
         var body = ShopperMotion.BodyOffset(_travel, _walk, _strideScale, _cadenceScale) + (idle.Body + warmth + _social.Body) * (1 - _walk);
         if (ReachTarget is { } low && low.Y < .6f) body.Y -= GestureAmount * .09f;
         _visual.Position = body + new Vector3(0, -_groundOffset, 0);
+        _poseBody = body;
+        var chest = new Vector3(0, 1.04f * _strideScale, .34f);
+        var hold = CarryTarget is { } carry ? ToLocal(carry) : chest;
+        _cargo.Position = _cargo.Position.Lerp(CarryingStock ? hold : chest, 1 - Mathf.Exp(-10 * dt));
         PoseLeg(_leftLeg, false, body); PoseLeg(_rightLeg, true, body);
         var browse = GestureAmount;
         PoseArm(_leftArm, false, idle.LeftHand);
@@ -307,7 +356,7 @@ public partial class PersonActor : Node3D
                     "Talk" => MouthAmount * .65f, "BrowLift" => _social.Weight * .16f, _ => 0 });
             _rig.SetBonePoseRotation(bone, q.Normalized());
         }
-        _bag.Visible = (_bought || HasBasket) && !CarryingStock;
+        _bag.Visible = _bought && !CarryingStock;
         _bag.Rotation = new(0, 0, stride * .025f);
         _cargo.Visible = CarryingStock;
     }

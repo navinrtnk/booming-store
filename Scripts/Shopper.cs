@@ -5,8 +5,22 @@ namespace BoomingStore;
 
 public partial class Shopper : PersonActor
 {
-    public enum Activity { Arriving, Walking, Browsing, LookingAround, Queueing, Paying, Leaving }
+    public enum Activity { Arriving, Walking, Browsing, LookingAround, WaitingForStock, Queueing, Paying, Leaving, Exiting, Hesitating }
     public Activity State { get; private set; }
+    public enum Concern { None, Price, Undecided, StockWait, CheckoutWait, CannotBrowse }
+    public Concern CurrentConcern { get; private set; }
+    public int AlertPriority => CurrentConcern switch
+    {
+        Concern.CheckoutWait or Concern.StockWait => Morale.Mood == CustomerMood.Disappointed ? 3 : 2,
+        Concern.Price or Concern.Undecided => 2,
+        Concern.CannotBrowse => 1,
+        _ => 0
+    };
+    private const float ReconsiderSeconds = 16;
+    private const int WaitWarningThreshold = 120;
+    private float _decisionRoll;
+    private bool _staffResponding;
+    private Concern _lastDeclined;
     public int RegisterId { get; set; }
     public float BrowseDuration { get; private set; }
     public StoreItem? Choice { get; private set; }
@@ -15,61 +29,117 @@ public partial class Shopper : PersonActor
     private int _lastMeter = -1;
     private CustomerMood? _lastMood;
     private static readonly Color HappyColor = new("a5efb7"), NeutralColor = new("ffe394"), DisappointedColor = new("ffada2");
-    private float _timer;
+    private float _timer, _paymentDuration;
+    public float PaymentProgress => State == Activity.Paying ? 1 - _timer / _paymentDuration : 0;
     private int _browseGoal, _basketGoal;
-    private readonly HashSet<int> _viewed = [];
+    private float _nextQueueRoute, _stockCheck, _conversationGrace, _viewRetry;
+    private int _conversations, _pitchLevel;
+    private readonly HashSet<string> _viewed = [];
+    private readonly HashSet<string> _declinedModels = [];
+    private string? _wantedModel, _pitchedModel, _offeredModel;
+    private bool _ownerChat, _ownerOffer;
+    public bool CanChatWithOwner => !_ownerChat && CanStartOwnerInteraction;
+    public bool CanReceiveOffer => !_ownerOffer && CanStartOwnerInteraction &&
+        (_game.CartCount(this) > 0 || Choice != null && !Choice.Used && StoreTrading.CourtesyPrice(Choice.Price, Choice.UnitCost) < Choice.Price);
+    internal bool CanStartOwnerInteraction => !Finished && State is not (Activity.Paying or Activity.Leaving or Activity.Exiting or Activity.Arriving);
+    private bool _inConversation;
+    internal bool InOwnerConversation => _inConversation;
+    public bool OpenToHelp => !_inConversation && _conversations < 2 && _conversationGrace <= 0 &&
+        State is Activity.Browsing or Activity.Hesitating or Activity.WaitingForStock or Activity.Queueing;
+    public bool WaitingForService => State is Activity.WaitingForStock or Activity.Queueing;
     private readonly HashSet<int> _picked = [];
     private string SayText { set => Say(value); }
-    public new void Build(StoreGame game, int profile, bool shopkeeper = false)
+    public void Build(StoreGame game, int profile)
     {
-        base.Build(game, profile, shopkeeper);
+        base.Build(game, profile);
         _moraleLabel = FloatingLabel.Create(this, game.FloatingLabels, game.Camera, "Morale", "Happy", new(0, 2.42f, 0), 13);
         var basketRoll = GD.Randf(); _basketGoal = basketRoll < .02f ? 3 : basketRoll < .14f ? 2 : 1;
         _browseGoal = 1 + (int)(GD.Randf() * 3);
-        State = Activity.Arriving; _timer = Between(2.5f, 4.5f);
+        State = Activity.Arriving; _timer = Between(3, 5);
+        Rotation = new(0, Mathf.Atan2(game.Navigation.EntranceDirection.X, game.Navigation.EntranceDirection.Z), 0);
+        PlaceAt(game.Navigation.Entrance - game.Navigation.EntranceDirection * 1.15f);
+        WalkCourse(game.Navigation.Entrance, game.Navigation.ArrivalSpot);
     }
     public override void _Process(double delta)
     {
         var dt = Mathf.Min((float)delta, .1f) * _game.Speed;
         if (Finished || dt == 0) return;
-        var queueing = State == Activity.Queueing;
-        Morale.Advance(delta, queueing);
+        var waiting = WaitingForService;
+        var calmTime = Math.Min(delta, Math.Max(0, _conversationGrace));
+        _conversationGrace = Math.Max(0, _conversationGrace - (float)calmTime);
+        Morale.Advance(delta - calmTime, waiting, State == Activity.WaitingForStock);
         var mood = Morale.Mood;
         UpdateMoraleLabel(mood);
-        if (queueing && mood == CustomerMood.Disappointed) SayText = "Leaving soon";
-        if (queueing && Morale.ReadyToLeave)
+        if (waiting)
         {
-            _game.Abandon(this); SayText = "Too long… maybe next time"; Leave();
+            if (Morale.WaitSeconds >= WaitWarningThreshold)
+                SetConcern(State == Activity.WaitingForStock ? Concern.StockWait : Concern.CheckoutWait);
+            else if (CurrentConcern is Concern.StockWait or Concern.CheckoutWait) ClearConcern();
         }
-        _timer -= dt;
-        var motion = StepPerson(dt);
+        if (waiting && Morale.ReadyToLeave)
+        {
+            var reason = State == Activity.WaitingForStock ? "Left · waited too long for stock" : "Left · checkout wait";
+            if (_game.CartCount(this) > 0) _game.Abandon(this);
+            Leave(reason);
+        }
+        if (!_inConversation && !(State == Activity.Hesitating && _staffResponding))
+            _timer -= State == Activity.Hesitating ? Mathf.Min((float)delta, .1f) : dt;
+        _nextQueueRoute -= dt; _stockCheck -= dt;
+        var walkTime = ShopperMotion.WalkingTime(Mathf.Min((float)delta, .1f), _game.Speed);
+        var motion = StepPerson(walkTime);
         if (ConsumeRouteFailure())
         {
-            if (State == Activity.Walking) LookAround();
-            else if (State is Activity.Queueing or Activity.Paying) { _game.LeaveQueue(this); Leave(); }
-            else if (State == Activity.Leaving) WalkTo(_game.Navigation.Entrance);
+            if (State == Activity.Walking || State == Activity.WaitingForStock) RetryViewing();
+            else if (State == Activity.Queueing) LookForLine();
+            else if (State == Activity.Leaving) ExitStore();
         }
-        if (!IsWalking)
+        if (State == Activity.WaitingForStock && !_game.Open)
+        {
+            if (_game.CartCount(this) > 0) QueueCart(); else Leave();
+        }
+        if (!_inConversation && _stockCheck <= 0 && (State == Activity.WaitingForStock ||
+            (State is Activity.Walking or Activity.Browsing or Activity.Hesitating && Choice?.Stock == 0)))
+            SeekWantedModel();
+        if (!IsWalking && !_inConversation)
             switch (State)
             {
                 case Activity.Arriving: if (_timer <= 0) BrowseNext(); break;
                 case Activity.Walking:
+                    if (Choice is not { Stock: > 0 }) { SeekWantedModel(); break; }
                     State = Activity.Browsing; _timer = BrowseDuration = Between(8, 14); SayText = "A closer look…";
-                    React(PersonBeat.Admire, Choice?.Position + Vector3.Up * .4f, VoiceLine.Browse); break;
+                    _viewed.Add(Choice.Kind);
+                    React(PersonBeat.Admire, ProductFocus(Choice), VoiceLine.Browse); break;
                 case Activity.Browsing:
                     if (Choice != null) Face(Choice.Position, dt);
                     if (_timer <= 0) Decide(); break;
-                case Activity.LookingAround: if (_timer <= 0) BrowseNext(); break;
+                case Activity.Hesitating:
+                    if (Choice is { } pending)
+                    {
+                        Face(pending.Position, dt);
+                        if (WantsToBuy(pending)) { Buy(pending); break; }
+                    }
+                    if (_timer <= 0) FinishHesitation();
+                    break;
+                case Activity.LookingAround:
+                    if (_timer <= 0)
+                    {
+                        if (CurrentConcern == Concern.CannotBrowse && _wantedModel == null) Leave("Left · couldn't reach a display");
+                        else BrowseNext();
+                    }
+                    break;
+                case Activity.WaitingForStock:
+                    if (Choice != null) Face(Choice.Position, dt);
+                    break;
                 case Activity.Queueing:
                     var index = _game.Registers.IndexOf(this);
                     var spot = _game.QueueSpot(this);
-                    if (Position.DistanceTo(spot) > .2f) WalkTo(spot);
+                    if (Position.DistanceTo(spot) > .2f) { if (_nextQueueRoute <= 0) LookForLine(spot); }
                     else if (index == 0 && _game.CanServe(this))
-                    { State = Activity.Paying; _timer = Between(3.5f, 5.5f); SayText = "Checking out"; _game.BeginPayment(this); }
-                    else if (index == 0 && mood != CustomerMood.Disappointed) SayText = "Waiting for you";
+                    { ClearConcern(); State = Activity.Paying; _timer = _paymentDuration = Between(3.5f, 5.5f); SayText = "Checking out"; _game.BeginPayment(this); }
+                    else if (index == 0 && CurrentConcern == Concern.None) SayText = "Waiting for you";
                     break;
                 case Activity.Paying:
-                    if (!_game.CanServe(this)) { State = Activity.Queueing; _game.Registers.Assign(this); WalkTo(_game.QueueSpot(this)); SayText = "Waiting for a cashier"; break; }
+                    if (!_game.CanServe(this)) { State = Activity.Queueing; _game.Registers.Assign(this); LookForLine(); SayText = "Waiting for a cashier"; break; }
                     Face(_game.RegisterFor(this)!.Position, dt);
                     if (_timer <= 0)
                     {
@@ -78,11 +148,13 @@ public partial class Shopper : PersonActor
                         _game.LeaveQueue(this); Leave();
                     }
                     break;
-                case Activity.Leaving: Finished = true; _game.LeaveQueue(this); QueueFree(); break;
+                case Activity.Leaving: ExitStore(); break;
+                case Activity.Exiting: Finished = true; _game.LeaveQueue(this); break;
             }
-        AttentionTarget = State == Activity.Browsing ? Choice?.Position + Vector3.Up * .35f : null;
+        if (!_inConversation)
+            AttentionTarget = State is Activity.Browsing or Activity.Hesitating or Activity.WaitingForStock && Choice != null ? ProductFocus(Choice) : null;
         GestureAmount = State == Activity.Browsing && _timer < 3 && _timer > .7f ? Mathf.Sin((_timer - .7f) / 2.3f * Mathf.Pi) * .55f : 0;
-        Animate(dt, motion, Mathf.Min((float)delta, .1f));
+        Animate(walkTime, motion, Mathf.Min((float)delta, .1f));
     }
     private void UpdateMoraleLabel(CustomerMood mood)
     {
@@ -101,51 +173,305 @@ public partial class Shopper : PersonActor
         _lastMood = mood;
     }
     private static float Between(float minimum, float maximum) => Mathf.Lerp(minimum, maximum, GD.Randf());
+    private static Vector3 ProductFocus(StoreItem item) =>
+        item.Position + Vector3.Up * (item.Product.Electronics ? item.Product.Height * .61f : item.Kind is "sofa" or "loveseat" ? .58f : .22f);
+    private IEnumerable<StoreItem> Products => _game.State.Items.Where(i => i.ForSale && !_picked.Contains(i.Id));
+
+    private bool ClearViewingSpace(Vector3 point) => _game.People.All(other => other == this || other.Finished ||
+        other is Shopper { State: Activity.Exiting or Activity.Leaving } ||
+        other.Position.DistanceTo(point) >= .62f && (!other.IsWalking || other.Destination is not { } goal || goal.DistanceTo(point) >= .62f));
+
     private void BrowseNext()
     {
-        var candidates = _game.State.Items.Where(i => i.ForSale && i.Stock > 0 && !_viewed.Contains(i.Id)).OrderBy(_ => GD.Randf());
-        foreach (var item in candidates)
+        if (_wantedModel != null) { SeekWantedModel(); return; }
+        var models = Products.Where(item => !_viewed.Contains(item.Kind) && !_declinedModels.Contains(item.Kind))
+            .GroupBy(item => item.Kind)
+            .OrderBy(group => group.Any(item => item.Stock > 0) ? GD.Randf() : .32f + GD.Randf())
+            .Select(group => group.Key).ToArray();
+        foreach (var model in models)
         {
-            var point = _game.Navigation.Approach(item, Position);
-            if (point == null || _game.Shoppers.Any(other => other != this && !other.Finished && other.State != Activity.Leaving &&
-                (other.Position.DistanceTo(point.Value) < .65f || other.Destination is { } destination && destination.DistanceTo(point.Value) < .65f))) continue;
-            Choice = item; _viewed.Add(item.Id); WalkTo(point.Value); State = Activity.Walking; SayText = "Browsing"; return;
+            _wantedModel = model; _viewRetry = 0;
+            if (SeekWantedModel(allowSkip: true)) return;
         }
-        if (Choice != null && Choice.Stock > 0 && !_picked.Contains(Choice.Id)) Decide(true);
-        else { if (_game.CartCount(this) > 0) QueueCart(); else { SayText = "Maybe another day"; Leave(); } }
+        _wantedModel = null;
+        if (_game.CartCount(this) > 0) QueueCart();
+        else if (_game.Open && (_lastDeclined == Concern.CannotBrowse || models.Length > 0))
+        {
+            SetConcern(Concern.CannotBrowse);
+            State = Activity.LookingAround;
+            _timer = 7;
+        }
+        else Leave(DepartureReason);
     }
-    public void ReceiveHelp(Vector3 employee)
-    { if (State == Activity.Browsing) { _timer = Math.Max(1, _timer - 1); React(PersonBeat.Chat, employee + Vector3.Up * 1.4f, VoiceLine.Agree); } }
+
+    private bool SeekWantedModel(bool allowSkip = false)
+    {
+        _stockCheck = 1;
+        var variants = Products.Where(item => item.Kind == _wantedModel).ToArray();
+        var accessibleStock = false;
+        foreach (var item in variants.Where(item => item.Stock > 0).OrderBy(item => item.Price)
+                     .ThenBy(item => _game.Shoppers.Count(other => other != this && other.Choice == item && other.State is Activity.Walking or Activity.Browsing))
+                     .ThenBy(item => item.Position.DistanceSquaredTo(Position)))
+        {
+            var point = _game.Navigation.ViewProduct(_game.State, item, Position, ClearViewingSpace);
+            if (point is { } view && WalkTo(view))
+            {
+                ClearConcern();
+                Choice = item;
+                State = Activity.Walking; SayText = "Browsing";
+                return true;
+            }
+            accessibleStock |= _game.Navigation.ViewProduct(_game.State, item, Position) != null;
+        }
+        if (accessibleStock)
+        {
+            if (State == Activity.WaitingForStock) return true;
+            if (_viewRetry < 24) { RetryViewing(); return true; }
+        }
+        if (_game.Open)
+        {
+            foreach (var empty in variants.Where(item => item.Stock == 0).OrderBy(item => item.Position.DistanceSquaredTo(Position)))
+            {
+                if (State == Activity.WaitingForStock && Choice == empty &&
+                    (IsWalking || _game.Navigation.ViewProduct(_game.State, empty, Position, waiting: true) != null)) return true;
+                var stand = _game.Navigation.ViewProduct(_game.State, empty, Position, ClearViewingSpace, waiting: true);
+                if (stand is not { } point || !WalkTo(point)) continue;
+                ClearConcern();
+                Choice = empty;
+                State = Activity.WaitingForStock; SayText = "Waiting for stock";
+                return true;
+            }
+        }
+        if (allowSkip) return false;
+        if (_game.Open && variants.Any(item => item.Stock == 0) && _viewRetry < 14) { RetryViewing(); return true; }
+        if (_wantedModel != null)
+        {
+            _viewed.Add(_wantedModel);
+            _lastDeclined = Concern.CannotBrowse;
+        }
+        _wantedModel = null;
+        LookAround();
+        return false;
+    }
+
+    private void RetryViewing()
+    {
+        _viewRetry += 1.6f;
+        Stop();
+        State = Activity.LookingAround; _timer = 1.6f; SayText = "Waiting to look";
+    }
+
+    internal void SetSalesResponse(bool assigned) => _staffResponding = assigned;
+
+    public bool ReceiveHelp(Vector3 employee, int level)
+    {
+        if (!OpenToHelp) return false;
+        _conversations++;
+        _conversationGrace = 6;
+        if (State == Activity.Hesitating) _timer = Math.Max(_timer, 5);
+        Morale.Reassure();
+        if (State != Activity.Queueing && _wantedModel != null)
+        {
+            if (_pitchedModel != _wantedModel) _pitchLevel = 0;
+            _pitchedModel = _wantedModel;
+            _pitchLevel = Math.Max(_pitchLevel, level);
+        }
+        if (CurrentConcern is Concern.StockWait or Concern.CheckoutWait && Morale.WaitSeconds < WaitWarningThreshold) ClearConcern();
+        React(PersonBeat.Chat, employee + Vector3.Up * 1.4f, VoiceLine.Agree);
+        return true;
+    }
+
+    internal bool BeginOwnerConversation(Vector3 owner, bool discount)
+    {
+        if (!CanStartOwnerInteraction || IsWalking || (discount ? !CanReceiveOffer : !CanChatWithOwner)) return false;
+        if (discount)
+        {
+            if (!_game.TryDiscountCart(this))
+            {
+                if (Choice is not { Used: false } offered || StoreTrading.CourtesyPrice(offered.Price, offered.UnitCost) >= offered.Price) return false;
+                _offeredModel = offered.Kind;
+            }
+            _ownerOffer = true;
+            SayText = "5% off · thank you";
+        }
+        else { _ownerChat = true; SayText = "Chatting with the owner"; }
+        _inConversation = true;
+        _conversationGrace = Math.Max(_conversationGrace, discount ? 12 : 8);
+        Morale.Reassure(discount ? 36 : 28);
+        if (CurrentConcern is Concern.StockWait or Concern.CheckoutWait && Morale.WaitSeconds < WaitWarningThreshold) ClearConcern();
+        React(PersonBeat.Chat, owner + Vector3.Up * 1.4f, VoiceLine.Agree);
+        return true;
+    }
+
+    internal void FinishOwnerConversation()
+    {
+        if (!_inConversation) return;
+        _inConversation = false;
+        SayText = CurrentConcern != Concern.None ? ConcernLabel : State switch
+        {
+            Activity.WaitingForStock => "Waiting for stock", Activity.Queueing => "Ready to pay",
+            Activity.Browsing => "A closer look…", _ => "Looking around"
+        };
+    }
+
+    internal decimal PriceFor(StoreItem item) => !_ownerOffer || _offeredModel != item.Kind || item.Used ? item.Price :
+        StoreTrading.CourtesyPrice(item.Price, item.UnitCost);
+
+    internal void AcceptedOffer(StoreItem item)
+    {
+        if (_offeredModel == item.Kind) _offeredModel = null;
+    }
+
     private void LookAround()
     { State = Activity.LookingAround; _timer = Between(1.5f, 3.5f); SayText = "Looking around"; }
-    private void Decide(bool finalChoice = false)
+
+    private void Decide()
     {
-        if (Choice == null || Choice.Stock <= 0)
-        { if (finalChoice) Leave(); else LookAround(); return; }
-        if (!finalChoice && _viewed.Count < _browseGoal) { LookAround(); return; }
-        var ratio = (float)(Choice.Price / Choice.Product.Price);
-        var chance = Mathf.Clamp(.94f - Math.Max(0, ratio - .8f) * .7f, .04f, .98f);
-        if (GD.Randf() < chance)
+        if (Choice is not { Stock: > 0 } item) { SeekWantedModel(); return; }
+        if (_viewed.Count < _browseGoal && _game.CartCount(this) == 0 && Products.Any(other => other.Stock > 0 && !_viewed.Contains(other.Kind) && !_declinedModels.Contains(other.Kind)))
         {
-            if (!_game.TakeItem(this, Choice)) { LookAround(); return; }
-            _picked.Add(Choice.Id);
-            if (_game.CartCount(this) < _basketGoal) { LookAround(); return; }
-            QueueCart();
+            _wantedModel = null;
+            LookAround();
+            return;
         }
-        else if (!finalChoice && _viewed.Count < 4) LookAround();
-        else { if (_game.CartCount(this) > 0) QueueCart(); else { SayText = "Maybe another day"; Leave(); } }
+        _decisionRoll = GD.Randf();
+        if (WantsToBuy(item)) { Buy(item); return; }
+        var comparedPrice = ComparisonPrice(item) ?? item.Product.Price;
+        SetConcern(PriceFor(item) > comparedPrice ? Concern.Price : Concern.Undecided);
+        State = Activity.Hesitating;
+        _timer = ReconsiderSeconds;
     }
-    public void RedirectQueue(Vector3 point) { if (State == Activity.Queueing) WalkTo(point); }
+
+    internal decimal? ComparisonPrice(StoreItem item) => _game.State.Market == null ? null :
+        NeighborhoodMarket.RivalPrice(item.Product, _game.State.WorldHours);
+
+    private bool WantsToBuy(StoreItem item) => _decisionRoll < PurchaseChance(item);
+
+    private double PurchaseChance(StoreItem item)
+    {
+        if (item.Stock <= 0 || Morale.Mood == CustomerMood.Disappointed) return 0;
+        var price = PriceFor(item);
+        var ratio = (float)(price / item.Product.Price);
+        var ordinary = Mathf.Clamp(.94f - Math.Max(0, ratio - .8f) * .7f, .04f, .98f);
+        var nearby = ComparisonPrice(item);
+        var chance = NeighborhoodMarket.PurchaseChance(price, nearby, ordinary);
+        if (price < item.Price && (nearby == null || price <= nearby * 1.08m))
+            chance += (1 - chance) * .12 * Morale.Value;
+        var pitch = _pitchedModel == item.Kind ? _pitchLevel : 0;
+        chance = SalesTraining.AssistedChance(chance, price, nearby, pitch, Morale.Value, Morale.Mood);
+        if ((_ownerChat || pitch > 0) && price <= (nearby ?? item.Product.Price) * 1.08m)
+            chance += (1 - chance) * .035 * Morale.Value;
+        return chance;
+    }
+
+    private void Buy(StoreItem item)
+    {
+        ClearConcern();
+        if (!_game.TakeItem(this, item)) { SeekWantedModel(); return; }
+        _picked.Add(item.Id);
+        _wantedModel = null;
+        _lastDeclined = Concern.None;
+        if (_game.CartCount(this) < _basketGoal) LookAround();
+        else QueueCart();
+    }
+
+    private void FinishHesitation()
+    {
+        if (Choice != null) _declinedModels.Add(Choice.Kind);
+        _wantedModel = null;
+        _lastDeclined = CurrentConcern;
+        ClearConcern();
+        if (_viewed.Count < 4) LookAround();
+        else if (_game.CartCount(this) > 0) QueueCart();
+        else Leave(DepartureReason);
+    }
+
+    private string DepartureReason => _lastDeclined switch
+    {
+        Concern.Price => "Left · price too high",
+        Concern.Undecided => "Left · couldn't decide",
+        Concern.CannotBrowse => "Left · couldn't reach a display",
+        _ => "Left · nothing suitable"
+    };
+
+    public string ConcernLabel => CurrentConcern switch
+    {
+        Concern.Price => "Price concern",
+        Concern.Undecided => "On the fence",
+        Concern.StockWait => "Leaving soon · waiting for stock",
+        Concern.CheckoutWait => "Leaving soon · checkout wait",
+        Concern.CannotBrowse => "Can't reach a display",
+        _ => ""
+    };
+
+    public string ConcernDetail => CurrentConcern switch
+    {
+        Concern.Price when Choice is { } item && ComparisonPrice(item) is { } rival && PriceFor(item) > rival =>
+            $"{item.Product.Name} is ${PriceFor(item) - rival:N2} cheaper next door. Offer a discount or send a salesperson.",
+        Concern.Price => "They're unsure about the price. Try a personal discount.",
+        Concern.Undecided => "They haven't decided on this item. Chat about the product or offer a discount.",
+        Concern.StockWait => "Restock a matching display. Chat with the shopper to give them more time.",
+        Concern.CheckoutWait => "Serve the line or chat with the shopper to give them more time.",
+        Concern.CannotBrowse => "Check that the front of the display has a clear aisle.",
+        _ => ""
+    };
+
+    private void SetConcern(Concern concern)
+    {
+        if (CurrentConcern == concern) return;
+        CurrentConcern = concern;
+        SayText = ConcernLabel;
+        SetThoughtColor(new Color("ffe394"));
+    }
+
+    private void ClearConcern()
+    {
+        if (CurrentConcern == Concern.None) return;
+        CurrentConcern = Concern.None;
+        SetThoughtColor(new Color("fff8ed"));
+        if (State == Activity.WaitingForStock) SayText = "Waiting for stock";
+        if (State == Activity.Queueing) SayText = "Ready to pay";
+    }
+
+    public void RedirectQueue() { if (State == Activity.Queueing && !_inConversation) LookForLine(); }
+    private void LookForLine() => LookForLine(_game.QueueSpot(this));
+    private void LookForLine(Vector3 spot)
+    {
+        _nextQueueRoute = .65f;
+        if (Position.DistanceTo(spot) <= .20f || WalkTo(spot)) return;
+        if (Position.DistanceTo(_game.Navigation.ArrivalSpot) > .20f) WalkTo(_game.Navigation.ArrivalSpot);
+        ConsumeRouteFailure();
+    }
     internal void QueueCart()
     {
         if (!_game.JoinQueue(this)) { Leave(); return; }
+        ClearConcern();
         State = Activity.Queueing; SayText = $"{_game.CartCount(this)} item(s) · ready to pay";
         React(PersonBeat.Chat, _game.Keeper.Actor.Position, VoiceLine.Agree);
-        if (!WalkTo(_game.QueueSpot(this))) { _game.LeaveQueue(this); Leave(); }
+        LookForLine();
     }
-    private void Leave()
+    private void Leave(string? reason = null)
     {
+        ClearConcern();
+        if (reason != null) SayText = reason;
+        _inConversation = false;
+        _staffResponding = false;
         State = Activity.Leaving;
-        if (!WalkTo(_game.Navigation.Entrance)) { Finished = true; QueueFree(); }
+        _timer = 0;
+        if (!WalkTo(_game.Navigation.Entrance)) ExitStore();
+    }
+    private void ExitStore()
+    {
+        if (Position.DistanceTo(_game.Navigation.Entrance) > .25f)
+        {
+            // A temporarily blocked doorway can clear when a person or a return moves.
+            State = Activity.Leaving;
+            if (_timer > 0) return;
+            _timer = 1;
+            if (!WalkTo(_game.Navigation.Entrance)) ConsumeRouteFailure();
+            return;
+        }
+        State = Activity.Exiting;
+        WalkCourse(_game.Navigation.Entrance - _game.Navigation.EntranceDirection * 1.45f);
     }
 }

@@ -8,6 +8,7 @@ public static class OwnerPreview
 {
     public static async Task Run(StoreGame game)
     {
+        if (OS.GetCmdlineUserArgs().Contains("--market")) { await NeighborhoodPreview.Run(game); return; }
         if (OS.GetCmdlineUserArgs().Contains("--electronics")) { await ElectronicsPreview.Run(game); return; }
         game.FurnishReviewStore();
         var folder = ProjectSettings.GlobalizePath("res://.tools/owner-review"); Directory.CreateDirectory(folder);

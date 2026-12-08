@@ -10,6 +10,14 @@ public sealed record Product(string Id, string Name, string Category, string Des
 {
     public bool Supports(float y) => Levels == null ? Surface > 0 && Math.Abs(y - Surface) < .001f : Levels.Any(level => Math.Abs(y - level) < .001f);
     public bool FitsLevel(float y, float height) => Supports(y) && (Levels == null || !Levels.Any(level => level > y && level < y + height + .025f));
+    public string Brand => Id switch
+    {
+        "tv32" or "tv43" or "tv55" => "Aster",
+        "tv65" or "tv75" => "Solace",
+        "sofa" or "chair" or "loveseat" => "Morrow",
+        _ when Electronics => "Meridian",
+        _ => "Alder"
+    };
     public bool Electronics => Category is "TVs" or "Computers" or "Audio";
 }
 
@@ -34,6 +42,8 @@ public static class Catalog
         new("books", "Design collection", "Objects", "A considered stack of art and interiors books.", .45f, .35f, 16, 34),
         new("bowl", "Stone serving bowl", "Objects", "A generous bowl in a satin ceramic glaze.", .5f, .5f, 22, 48),
         new("plant", "Fiddle-leaf fig", "Furniture", "Living greenery in a terracotta planter.", .8f, .8f, 65, 135),
+        new("sofa", "Harbor sofa", "Furniture", "Morrow · three-seat linen sofa with oak feet.", 1.95f, .82f, 399, 699, Height: .9f),
+        new("loveseat", "Cove loveseat", "Furniture", "Morrow · compact two-seat sofa.", 1.35f, .76f, 250, 479, Height: .84f),
         new("chair", "Atelier lounge chair", "Furniture", "Soft upholstery on a solid oak frame.", .85f, .85f, 125, 245),
         new("lamp", "Linen floor lamp", "Furniture", "A warm pool of light beneath a linen shade.", .65f, .65f, 72, 155),
         new("table", "Oak display table", "Displays", "A low platform for your collection. Place objects on top.", 2, 1, 180, 360, false, .8f),
@@ -44,6 +54,7 @@ public static class Catalog
         new("checkout", "Checkout counter", "Displays", "Your shopkeeper serves here. Keep both sides of the counter accessible.", 1.8f, .9f, 420, 750, false)
     ];
     private static readonly Dictionary<string, Product> ById = Products.ToDictionary(p => p.Id, StringComparer.Ordinal);
+    internal static readonly Dictionary<string, int> MarketSlots = Products.Select((p, i) => (p.Id, i)).ToDictionary(p => p.Id, p => p.i);
     public static Product Get(string id) => ById[id];
     public static bool Contains(string id) => id != null && ById.ContainsKey(id);
     public static readonly string[] Colors = ["e9dfcb", "c27f60", "567065", "313c3b", "bda886", "a2b7bd", "263957", "176463", "77394f", "cba575"];
@@ -64,6 +75,8 @@ public sealed class StoreItem
     public bool ForSale { get; set; }
     public bool Used { get; set; }
     public decimal NewPrice { get; set; }
+    public decimal? PaidCost { get; set; }
+    [JsonIgnore] public decimal UnitCost => PaidCost ?? Product.Cost;
     public void RestockNew() { Stock = 1; if (Used && NewPrice > 0) Price = NewPrice; Used = false; }
     public int Stock { get; set; } = 1;
     public decimal Price { get; set; }
@@ -87,7 +100,17 @@ public sealed class StoreWall
 /// <summary>Only settled business data is saved. Shoppers and unpaid reservations are transient.</summary>
 public sealed class StoreState
 {
-    public int Schema { get; set; } = 3;
+    public int Schema { get; set; } = 6;
+    public int RentBilledThroughDay { get; set; } = -1;
+    public decimal RentPayable { get; set; }
+    public decimal RentTotalPaid { get; set; }
+    public StoreFinances Finances { get; set; } = new();
+    internal FinanceTotals RecordToday() => Finances.ForDay(StoreClock.CalendarDay(this));
+    public MarketProgress? Market { get; set; }
+    [JsonIgnore] public int HalfWidth => Market == null ? 6 : 3;
+    [JsonIgnore] public int HalfDepth => Market == null ? 5 : 4;
+    [JsonIgnore] public StoreItem? StarterTable => Market == null ? null : Items.FirstOrDefault(i => i.Kind == "table" && !i.ForSale);
+    [JsonIgnore] public StoreItem? SupplyPoint => Items.FirstOrDefault(i => i.Kind == "stockroom" && i.Stock == 1) ?? StarterTable;
     [JsonIgnore] public bool MigratedFromStackedStock { get; private set; }
     public string StoreName { get; set; } = "Circuit & Co.";
     public List<StoreItem> Items { get; set; } = [];
@@ -95,6 +118,7 @@ public sealed class StoreState
     public int[] Floors { get; set; } = new int[120];
     public decimal Cash { get; set; } = 10000;
     public double WorldHours { get; set; } = 9;
+    public decimal TrainingExpense { get; set; }
     public decimal WageExpense { get; set; }
     public decimal DayWages { get; set; }
     public decimal WagesPayable { get; set; }
@@ -122,51 +146,72 @@ public sealed class StoreState
     public static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
     private static readonly JsonSerializerOptions CompactJson = new();
     public string Serialize(bool indented = true) => JsonSerializer.Serialize(this, indented ? Json : CompactJson);
+    private static bool ValidSales(Dictionary<string, int>? counts) => counts != null && counts.Count <= Catalog.Products.Length &&
+        counts.All(entry => Catalog.Contains(entry.Key) && entry.Value is >= 0 and <= 100000000);
     public static StoreState Parse(string json)
     {
         var s = JsonSerializer.Deserialize<StoreState>(json, Json) ?? throw new InvalidDataException("Empty save.");
-        if (s.Schema is not (1 or 2 or 3) || string.IsNullOrWhiteSpace(s.StoreName) || s.StoreName.Length > 32 || s.StoreName.Any(char.IsControl) || s.Items == null || s.Walls == null || s.Floors == null || s.Floors.Length != 120 ||
+        if (s.Schema is not (1 or 2 or 3 or 4 or 5 or 6) || string.IsNullOrWhiteSpace(s.StoreName) || s.StoreName.Length > 32 || s.StoreName.Any(char.IsControl) || s.Items == null || s.Walls == null || s.Floors == null || s.Floors.Length != 120 ||
             s.Items.Count > 600 || s.Walls.Count > 300 || s.Floors.Any(f => f is < 0 or > 2) || s.Cash < 0 || s.Cash > 1_000_000_000 ||
             !double.IsFinite(s.TradingSeconds) || s.TradingSeconds < 0 || s.Day < 0 || s.Sales < 0 ||
             s.Revenue < 0 || s.CostOfSales < 0 || s.DayRevenue < 0 || s.DayCost < 0 || s.DaySales < 0)
             throw new InvalidDataException("Unsupported or invalid save data.");
-        if (!double.IsFinite(s.WorldHours) || s.WorldHours < 0 || s.WorldHours > 100000000 || s.Transactions < 0 || s.WageExpense < 0 || s.DayWages < 0 ||
+        if (!double.IsFinite(s.WorldHours) || s.WorldHours < 0 || s.WorldHours > 100000000 || s.Transactions < 0 || s.TrainingExpense < 0 || s.WageExpense < 0 || s.DayWages < 0 ||
             s.WagesPayable < 0 || s.WagesPayable > s.WageExpense || s.Departures == null || s.Departures.Count > 20 || s.Departures.Any(m => !Enum.IsDefined(m)))
             throw new InvalidDataException("Invalid clock, payroll or reputation.");
+        var calendarDay = StoreClock.CalendarDay(s);
+        if (s.Schema < 5) s.Finances = new() { FirstDay = calendarDay, Imported = true };
+        if (s.Finances == null || !s.Finances.IsValid(calendarDay)) throw new InvalidDataException("Invalid store finance history.");
+        if (s.Schema < 6) s.RentBilledThroughDay = calendarDay - 1;
+        if (s.RentBilledThroughDay < s.Finances.FirstDay - 1 || s.RentBilledThroughDay >= calendarDay ||
+            s.RentPayable < 0 || s.RentTotalPaid < 0 || s.RentPayable > BuildingRent.DailyRate * (s.RentBilledThroughDay + 1) ||
+            s.RentTotalPaid > BuildingRent.DailyRate * (s.RentBilledThroughDay + 1) ||
+            s.RentPayable + s.RentTotalPaid > BuildingRent.DailyRate * (s.RentBilledThroughDay + 1))
+            throw new InvalidDataException("Invalid building rent.");
+        if (s.Market is { } market && (!ValidSales(market.OwnerSales) || !ValidSales(market.RivalSales) ||
+            market.RecordedTrade == null || market.RecordedTrade.Any(entry => !Enum.IsDefined(entry.Key) ||
+                entry.Value == null || entry.Value.Revenue < 0 || entry.Value.Cost < 0 || entry.Value.Transactions < 0) || market.LeadingModels == null ||
+            market.LeadingModels.Count > Catalog.Products.Length ||
+            market.LeadingModels.Any(id => id == null || !Catalog.Contains(id) || !market.OwnerSales.ContainsKey(id) || NeighborhoodMarket.Seller(Catalog.Get(id)) == null)))
+            throw new InvalidDataException("Invalid market history.");
         var ids = new HashSet<int>();
         foreach (var item in s.Items)
         {
             if (item == null || !Catalog.Contains(item.Kind) || !ids.Add(item.Id) || item.Id <= 0 || item.Id == int.MaxValue ||
                 !float.IsFinite(item.X) || !float.IsFinite(item.Y) || !float.IsFinite(item.Z) ||
-                Math.Abs(item.X) > 6 || Math.Abs(item.Z) > 5 || item.Y < 0 || item.Y > 2 ||
+                Math.Abs(item.X) > s.HalfWidth || Math.Abs(item.Z) > s.HalfDepth || item.Y < 0 || item.Y > 2 ||
                 item.Rotation is < 0 or >= 360 || item.Rotation % 90 != 0 || item.Color < 0 || item.Color >= Catalog.Colors.Length ||
-                item.Price < 1 || item.Price > 99999 || item.Stock < 0 || item.Stock > (s.Schema == 1 ? 99 : 1))
+                item.Price < 1 || item.Price > 99999 || item.PaidCost is < 1 or > 99999 || item.Stock < 0 || item.Stock > (s.Schema == 1 ? 99 : 1))
                 throw new InvalidDataException("Invalid catalog object in save.");
         }
         var byId = s.Items.ToDictionary(i => i.Id);
-        if (s.Employees == null || s.Employees.Count > 3 || s.Employees.Any(e => e == null || !Enum.IsDefined(e.Role) ||
-            !float.IsFinite(e.X) || !float.IsFinite(e.Z) || Math.Abs(e.X) >= 6 || Math.Abs(e.Z) >= 5 ||
-            e.RegisterId != 0 && (!byId.TryGetValue(e.RegisterId, out var register) || register.Kind != "checkout" || e.Role != EmployeeRole.Cashier || !e.Summoned) ||
+        if (s.Employees == null || s.Employees.Count > 3 || s.Employees.Any(e => e == null || !Enum.IsDefined(e.Role) || e.TrainingLevel is < 0 or > SalesTraining.MaxLevel ||
+            !float.IsFinite(e.X) || !float.IsFinite(e.Z) || Math.Abs(e.X) >= s.HalfWidth || Math.Abs(e.Z) >= s.HalfDepth ||
+            e.RegisterId != 0 && (!byId.TryGetValue(e.RegisterId, out var register) || register.Kind != "checkout" && register != s.StarterTable || e.Role != EmployeeRole.Cashier || !e.Summoned) ||
             e.Target != 0 && (!byId.ContainsKey(e.Target) || byId[e.Target].Stock != 0 || !byId[e.Target].ForSale) || e.Collected && e.Target == 0 || e.Role == EmployeeRole.Sales && e.Target != 0 || !double.IsFinite(e.ShiftHours) || e.ShiftHours < 0 || e.ShiftHours > 100000000 ||
             e.PaidQuarters < 0 || e.PaidQuarters > Payroll.CompletedQuarters(e.ShiftHours) || !e.Summoned && (e.Target != 0 || e.ClockOutRequested)) ||
             s.Employees.Where(e => e.Target != 0).Select(e => e.Target).Distinct().Count() != s.Employees.Count(e => e.Target != 0) ||
-            s.Returns == null || s.Returns.Count > 10000 || s.Returns.Any(r => r == null || !byId.ContainsKey(r.ItemId)) ||
-            s.Items.Any(i => i.NewPrice < 0 || i.NewPrice > 99999 || i.Used && i.Price != i.Product.Cost))
+            s.Returns == null || s.Returns.Count > 10000 || s.Returns.Any(r => r == null || !byId.ContainsKey(r.ItemId) || r.PaidCost is < 1 or > 99999) ||
+            s.Items.Any(i => i.NewPrice < 0 || i.NewPrice > 99999 || i.Used && i.Stock > 0 && i.Price != i.UnitCost))
             throw new InvalidDataException("Invalid employees or returned stock.");
+        // Existing sales employees already worked as basic assistants before paid training was added.
+        foreach (var employee in s.Employees.Where(employee => employee.Role == EmployeeRole.Sales && employee.TrainingLevel == 0))
+            employee.TrainingLevel = 1;
         if (s.Employees.Where(e => e.RegisterId != 0).Select(e => e.RegisterId).Distinct().Count() != s.Employees.Count(e => e.RegisterId != 0) ||
-            s.Items.Count(i => i.Kind == "checkout") > 2 || s.KeeperRegisterId != 0 && (!byId.TryGetValue(s.KeeperRegisterId, out var ownerRegister) || ownerRegister.Kind != "checkout"))
+            s.Items.Count(i => i.Kind == "checkout") > 2 || s.KeeperRegisterId != 0 && (!byId.TryGetValue(s.KeeperRegisterId, out var ownerRegister) || ownerRegister.Kind != "checkout" && ownerRegister != s.StarterTable))
             throw new InvalidDataException("Invalid checkout assignments.");
         if (s.Items.Any(i => i.ParentId == 0 ? Math.Abs(i.Y) > .001f :
             !byId.TryGetValue(i.ParentId, out var parent) || parent.ParentId != 0 || parent.Product.Surface <= 0 ||
             i.Id == i.ParentId || !parent.Product.FitsLevel(i.Y, i.Product.Height)))
             throw new InvalidDataException("A display object is missing its support.");
-        if (!float.IsFinite(s.KeeperX) || !float.IsFinite(s.KeeperZ) || Math.Abs(s.KeeperX) >= 6 || Math.Abs(s.KeeperZ) >= 5 ||
+        if (!float.IsFinite(s.KeeperX) || !float.IsFinite(s.KeeperZ) || Math.Abs(s.KeeperX) >= s.HalfWidth || Math.Abs(s.KeeperZ) >= s.HalfDepth ||
             s.RestockQueue == null || s.RestockQueue.Count > 600 || s.RestockQueue.Distinct().Count() != s.RestockQueue.Count ||
             s.RestockQueue.Any(id => !byId.TryGetValue(id, out var item) || item.Stock != 0 || !item.ForSale || s.Employees.Any(e => e.Target == id)) ||
             s.CarriedItemId != 0 && (s.RestockQueue.Count == 0 || s.RestockQueue[0] != s.CarriedItemId))
             throw new InvalidDataException("Invalid shopkeeper or restocking state.");
+        if (s.NextKeeperCommand?.TargetsShopper == true) s.NextKeeperCommand = null;
         if (s.NextKeeperCommand is { } next && (!Enum.IsDefined(next.Kind) || !next.Position.IsFinite() ||
-            Math.Abs(next.X) >= 6 || Math.Abs(next.Z) >= 5 || next.Kind == KeeperCommandKind.Restock &&
+            Math.Abs(next.X) >= s.HalfWidth || Math.Abs(next.Z) >= s.HalfDepth || next.Kind == KeeperCommandKind.Restock &&
             (!byId.TryGetValue(next.ItemId, out var nextItem) || nextItem.Stock != 0 || !nextItem.ForSale)))
             throw new InvalidDataException("Invalid next shopkeeper command.");
         if (s.Schema == 1)
@@ -181,9 +226,9 @@ public sealed class StoreState
         var walls = new HashSet<string>();
         foreach (var w in s.Walls)
             if (w == null || w.Kind is not ("wall" or "window" or "door") || w.Color < 0 || w.Color >= Catalog.Colors.Length ||
-                w.X < -6 || w.Z < -5 || w.X > (w.AlongX ? 5 : 6) || w.Z > (w.AlongX ? 5 : 4) || !walls.Add(w.Key))
+                w.X < -s.HalfWidth || w.Z < -s.HalfDepth || w.X > s.HalfWidth - (w.AlongX ? 1 : 0) || w.Z > s.HalfDepth - (w.AlongX ? 0 : 1) || !walls.Add(w.Key))
                 throw new InvalidDataException("Invalid wall in save.");
-        s.Schema = 3;
+        s.Schema = 6;
         s.NextId = Math.Max(1, Math.Max(s.NextId, s.Items.Select(i => i.Id).DefaultIfEmpty(0).Max() + 1));
         return s;
     }

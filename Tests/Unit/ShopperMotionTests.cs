@@ -11,7 +11,15 @@ public class ShopperMotionTests
     {
         var speeds = Enumerable.Range(0, 101).Select(profile => ShopperMotion.CruiseSpeed(profile, false)).ToArray();
         Assert.Equal(101, speeds.Distinct().Count());
-        Assert.InRange(ShopperMotion.CruiseSpeed(1, true) - speeds.Max(), .06f, .1f);
+        Assert.InRange(ShopperMotion.CruiseSpeed(1, true) - speeds.Max(), .30f, .40f);
+    }
+
+    [Fact]
+    public void SlowModeKeepsFootstepsResponsiveWhilePauseFreezesThem()
+    {
+        Assert.Equal(0, ShopperMotion.WalkingTime(1, 0));
+        Assert.InRange(ShopperMotion.WalkingTime(1, StoreGame.SlowSpeed), .8f, .9f);
+        Assert.Equal(1, ShopperMotion.WalkingTime(1, StoreGame.MediumSpeed));
     }
 
     [Theory]

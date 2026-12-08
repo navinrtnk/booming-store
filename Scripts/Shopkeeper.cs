@@ -6,22 +6,26 @@ namespace BoomingStore;
 /// <summary>One playable owner: movement, complete physical deliveries and one customer at a time.</summary>
 public partial class Shopkeeper : Node
 {
-    private enum Work { Idle, Fetching, Collecting, Carrying, Placing, ToRegister, Serving }
+    private enum Work { Idle, Fetching, Collecting, Carrying, Placing, ToRegister, Serving, ToCustomer, Chatting }
     public PersonActor Actor { get; private set; } = null!;
     public int OperatingRegisterId => _checkoutRequested ? _game.State.KeeperRegisterId : 0;
     private StoreItem? Register => _game.Registers.Find(_game.State.KeeperRegisterId) ?? _game.Checkout;
     public bool Busy => _orders.Busy;
+    internal bool UsingSupply => _work is Work.Fetching or Work.Collecting;
     public bool IsAtRegister => _game.CashierSpot is { } spot && !Actor.IsWalking && Actor.Position.DistanceTo(spot) < .18f;
     public string Status => _status + (Next is { } command ? " · next: " + command.Description : "");
     public KeeperCommand? Next => _game.State.NextKeeperCommand;
     private StoreGame _game = null!;
     private RestockOrders _orders = null!;
     private Work _work;
+    private Shopper? _customer;
+    private bool _offerDiscount;
+    private float _conversationWait;
     private float _timer, _keyRepeat, _retryCheckout;
     private bool _manualWalk, _checkoutRequested;
     private string _status = "Ready · click floor to walk";
     private bool ActivePayment => _work == Work.Serving && IsAtRegister && _game.Registers.Head(OperatingRegisterId)?.State == Shopper.Activity.Paying;
-    private bool ActiveTask => ActivePayment || _orders.Carrying || _orders.Busy && _work != Work.Idle;
+    private bool ActiveTask => _work == Work.Chatting || ActivePayment || _orders.Carrying || _orders.Busy && _work != Work.Idle;
     public bool CanServe(Shopper shopper) => _work == Work.Serving && !_orders.Busy && !_manualWalk && IsAtRegister &&
         _game.Registers.Head(OperatingRegisterId) == shopper && shopper.RegisterId == OperatingRegisterId && Register != null && (Register.CheckoutOpen || shopper.State == Shopper.Activity.Paying) && (Next == null || shopper.State == Shopper.Activity.Paying);
 
@@ -32,6 +36,7 @@ public partial class Shopkeeper : Node
     }
     public void BindState()
     {
+        EndConversation();
         _orders = new(_game.State); _work = Work.Idle; _manualWalk = false; _checkoutRequested = _game.State.OwnerWorkingCheckout; if (_checkoutRequested) _work = Work.ToRegister;
         var position = new Vector3(_game.State.KeeperX, 0, _game.State.KeeperZ);
         if (!_game.Navigation.CanStand(position))
@@ -86,6 +91,11 @@ public partial class Shopkeeper : Node
         if (register == null || requested != null && requested.Id != register.Id) { _game.Notify("No available register", "The other cashier already has that register, or its route is blocked."); return false; }
         return Submit(new(KeeperCommandKind.Checkout, ItemId: register.Id));
     }
+    public bool ApproachCustomer(Shopper shopper, bool discount)
+    {
+        if (!_game.Shoppers.Contains(shopper) || (discount ? !shopper.CanReceiveOffer : !shopper.CanChatWithOwner)) return false;
+        return Submit(new(discount ? KeeperCommandKind.OfferDiscount : KeeperCommandKind.Chat, ShopperId: shopper.GetInstanceId()));
+    }
     public void Cancel() => Submit(new(KeeperCommandKind.Stop));
     private bool Submit(KeeperCommand command)
     {
@@ -102,7 +112,7 @@ public partial class Shopkeeper : Node
     private bool StartCommand(KeeperCommand command)
     {
         if (_checkoutRequested && (command.Kind != KeeperCommandKind.Checkout || command.ItemId != OperatingRegisterId) && Register is { } oldRegister) _game.Registers.SetOpen(oldRegister, false);
-        _orders.Cancel(); _work = Work.Idle; _manualWalk = false; _checkoutRequested = false;
+        EndConversation(); CloseCabinet(); _orders.Cancel(); _work = Work.Idle; _manualWalk = false; _checkoutRequested = false;
         if (command.Kind != KeeperCommandKind.Walk) Actor.Stop(); Actor.SetCargo(null); ResetGesture();
         switch (command.Kind)
         {
@@ -120,6 +130,15 @@ public partial class Shopkeeper : Node
                 _game.State.KeeperRegisterId = assigned.Id;
                 if (_game.CashierSpot is not { } spot || !Actor.WalkTo(spot)) { _status = "Checkout route blocked"; return false; }
                 _checkoutRequested = true; _work = Work.ToRegister; _status = "Returning to checkout"; return true;
+            case KeeperCommandKind.Chat:
+            case KeeperCommandKind.OfferDiscount:
+                _customer = _game.Shoppers.FirstOrDefault(shopper => shopper.GetInstanceId() == command.ShopperId);
+                _offerDiscount = command.Kind == KeeperCommandKind.OfferDiscount;
+                _conversationWait = 14;
+                _timer = 0;
+                _work = Work.ToCustomer;
+                _status = "Approaching the customer";
+                return true;
             default:
                 _status = "Stopped · choose your next task"; _game.Hud?.RefreshInspector(); return true;
         }
@@ -135,6 +154,7 @@ public partial class Shopkeeper : Node
         HandleMovementKeys(realDelta); SyncPosition();
         if (dt <= 0) return;
         if (!ActiveTask && Next != null) StartNextCommand();
+        if (_work is Work.ToCustomer or Work.Chatting) { TalkToCustomer(dt); return; }
         var item = _orders.Target;
         if (_orders.Busy && item == null) { Fail("That restocking display is no longer available."); return; }
         if (item == null)
@@ -148,35 +168,37 @@ public partial class Shopkeeper : Node
             ServeQueue(dt); return;
         }
         if (Actor.RouteFailed) { Fail("The restocking route is blocked."); return; }
-        var source = _game.State.Items.FirstOrDefault(i => i.Kind == "stockroom" && i.Stock == 1);
+        var source = _game.State.SupplyPoint;
         switch (_work)
         {
             case Work.Idle:
-                if (_orders.Carrying) { CarryTo(item); break; }
+                if (_orders.Carrying) { _timer -= dt; if (_timer <= 0) CarryTo(item); break; }
                 if (source == null) { Fail("Place a supply cabinet to collect replacements."); break; }
-                var point = _game.Navigation.Approach(source, Actor.Position);
+                if (_game.Staff.UsingSupply) { _status = "Waiting for the supply point"; break; }
+                var point = TradeGestures.SupplyApproach(_game.Navigation, source, Actor.Position);
+                if (point is { } approach && !_game.HasPersonalSpace(Actor, approach, .78f)) break;
                 if (point == null || !Actor.WalkTo(point.Value)) { Fail("She can't reach the supply cabinet."); break; }
                 _work = Work.Fetching; _status = "Fetching a replacement"; break;
             case Work.Fetching:
                 if (Actor.IsWalking) break;
-                _work = Work.Collecting; _timer = 1.5f;
+                _work = Work.Collecting; _timer = TradeGestures.PickupTime;
                 if (source != null) _game.Audio.Play(ShopSound.Pickup, source.Position);
                 Actor.React(PersonBeat.Work, source?.Position + Vector3.Up, VoiceLine.Work); break;
             case Work.Collecting:
-                _timer -= dt; Actor.AttentionTarget = source?.Position + Vector3.Up;
-                if (source != null) Actor.Face(source.Position, dt);
-                Actor.GestureAmount = Mathf.Sin(Mathf.Clamp(1 - _timer / 1.5f, 0, 1) * Mathf.Pi);
-                Actor.ReachTarget = source?.Position + Vector3.Up;
+                _timer -= dt;
+                if (source == null) { Fail("The supply point is unavailable."); break; }
+                _game.UseCabinet(source, TradeGestures.Pickup(Actor, source, TradeGestures.PickupTime - _timer, dt));
                 if (_timer > 0) break;
                 if (!_orders.Collect()) { Fail("Not enough cash to buy this replacement."); break; }
-                Actor.SetCargo(item.Product.Name); ResetGesture(); CarryTo(item); break;
+                CloseCabinet(); Actor.SetCargo(item.Product.Name); ResetGesture(); CarryTo(item); break;
             case Work.Carrying:
                 if (Actor.IsWalking) break;
-                _work = Work.Placing; _timer = 2.2f; _status = "Placing one item"; break;
+                if (!_game.HasPersonalSpace(Actor, Actor.Position, .70f, includeDestinations: false)) { CarryTo(item); break; }
+                _work = Work.Placing; _timer = TradeGestures.PlacementTime; _status = "Placing one item"; break;
             case Work.Placing:
-                Actor.Face(item.Position, dt); Actor.AttentionTarget = item.Position + Vector3.Up * .2f;
-                Actor.ReachTarget = item.Position + Vector3.Up * .18f;
-                Actor.GestureAmount = Mathf.Sin(Mathf.Clamp(1 - _timer / 2.2f, 0, 1) * Mathf.Pi); _timer -= dt;
+                if (!_game.HasPersonalSpace(Actor, Actor.Position, .66f, includeDestinations: false)) { CarryTo(item); break; }
+                _timer -= dt;
+                TradeGestures.Placement(Actor, item, TradeGestures.PlacementTime - _timer, dt);
                 if (_timer > 0) break;
                 if (item.ParentId == 0 && item.Kind != "rug" && _game.People.Any(s => InsideFootprint(s.Position, item)))
                 { _timer = .2f; _status = "Waiting for the aisle to clear"; break; }
@@ -188,8 +210,64 @@ public partial class Shopkeeper : Node
                 if (Next != null) StartNextCommand(); break;
         }
     }
+    private void TalkToCustomer(float dt)
+    {
+        if (_customer is not { } customer || !GodotObject.IsInstanceValid(customer) || !customer.CanStartOwnerInteraction)
+        { FinishInteraction("The customer has moved on."); return; }
+        if (_work == Work.Chatting)
+        {
+            Actor.Face(customer.Position, dt);
+            customer.Face(Actor.Position, dt);
+            _timer -= dt;
+            if (_timer <= 0) FinishInteraction(_offerDiscount ? "Personal discount offered" : "Customer reassured");
+            return;
+        }
+        _conversationWait -= dt;
+        _timer -= dt;
+        if (_conversationWait <= 0) { FinishInteraction("She couldn't reach a good spot to talk."); return; }
+        if (_timer > 0) return;
+        _timer = .55f;
+        if (customer.IsWalking) return;
+        var distance = Actor.Position.DistanceTo(customer.Position);
+        if (distance is >= .76f and <= 1.6f && _game.Navigation.IsSegmentClear(Actor.Position, customer.Position))
+        {
+            if (!customer.BeginOwnerConversation(Actor.Position, _offerDiscount))
+            { FinishInteraction(_offerDiscount ? "No discount is available on this customer's purchase." : "You've already chatted with this customer."); return; }
+            Actor.Stop();
+            _work = Work.Chatting;
+            _timer = 2.6f;
+            _status = _offerDiscount ? "Offering a personal discount" : "Chatting about the shop";
+            Actor.React(PersonBeat.Chat, customer.Position + Vector3.Up * 1.43f, _offerDiscount ? VoiceLine.Agree : VoiceLine.Greeting);
+            _game.Hud.RefreshInspector();
+            return;
+        }
+        var spot = _game.ConversationSpot(customer, Actor);
+        if (spot is { } point && (!Actor.IsWalking || Actor.Destination is not { } goal || goal.DistanceTo(point) >= .18f))
+            Actor.WalkTo(point);
+    }
+
+    private void EndConversation()
+    {
+        if (_customer is { } customer && GodotObject.IsInstanceValid(customer)) customer.FinishOwnerConversation();
+        _customer = null;
+    }
+
+    private void FinishInteraction(string status)
+    {
+        EndConversation();
+        Actor.Stop();
+        ResetGesture();
+        _work = Work.Idle;
+        _status = "Ready · click floor to walk";
+        _game.Notify(status);
+        _game.Hud.RefreshInspector();
+        StartNextCommand();
+    }
+
     private void ResetGesture()
-    { Actor.GestureAmount = 0; Actor.AttentionTarget = null; Actor.ReachTarget = null; Actor.Say("YOU"); }
+    { TradeGestures.Clear(Actor); Actor.Say("YOU"); }
+    private void CloseCabinet()
+    { if (_work == Work.Collecting && _game.State.SupplyPoint is { } source) _game.UseCabinet(source, 0); }
     private void ServeQueue(float dt)
     {
         if (!_checkoutRequested)
@@ -208,33 +286,21 @@ public partial class Shopkeeper : Node
         }
         if (_work == Work.ToRegister && !Actor.IsWalking) { _work = Work.Serving; if (Register != null) _game.Registers.SetOpen(Register, true); }
         if (_work != Work.Serving || Register == null) return;
-        Actor.Face(Register.Position, dt);
         var customer = _game.Registers.Head(OperatingRegisterId);
-        if (customer == null) { _status = "At checkout · waiting"; ResetGesture(); return; }
+        if (customer == null) { Actor.Face(TradeGestures.LocalPoint(Register, Vector3.Back), dt); _status = "At checkout · waiting"; ResetGesture(); return; }
         _status = "Serving customers"; Actor.Say("Welcome in!");
-        Actor.AttentionTarget = customer.Position + Vector3.Up * 1.45f;
-        Actor.ReachTarget = Register.Position + new Vector3(.4f, 1.22f, -.12f).Rotated(Vector3.Up, Mathf.DegToRad(Register.Rotation));
-        Actor.GestureAmount = .20f + Mathf.Sin((float)_game.State.TradingSeconds * 1.5f) * .07f;
+        TradeGestures.Checkout(Actor, Register, customer.Position + Vector3.Up * 1.45f, customer.PaymentProgress, dt);
     }
     private void CarryTo(StoreItem item)
     {
-        var point = WorkPoint(item);
-        if (point == null || !Actor.WalkTo(point.Value)) { Fail("She can't reach the empty display spot."); return; }
+        var point = _game.RestockingSpot(item, Actor);
+        if (point is not { } stand) { TradeGestures.Clear(Actor); _work = Work.Idle; _timer = 1; _status = "Waiting for space at the display"; return; }
+        if (!Actor.WalkTo(stand)) { Fail("She can't reach the empty display spot."); return; }
         _work = Work.Carrying; Actor.AttentionTarget = null; _status = $"Carrying {item.Product.Name}";
-    }
-    private Vector3? WorkPoint(StoreItem item)
-    {
-        var h = item.Footprint / 2 + Vector2.One * .3f;
-        return Enumerable.Range(0, ShopNavigation.Width * ShopNavigation.Depth)
-            .Select(i => ShopNavigation.Point(new(i % ShopNavigation.Width, i / ShopNavigation.Width)))
-            .Where(p => item.ParentId != 0 || Mathf.Abs(p.X - item.X) >= h.X || Mathf.Abs(p.Z - item.Z) >= h.Y)
-            .Where(p => p.DistanceTo(new(item.X, 0, item.Z)) >= .4f)
-            .OrderBy(p => p.DistanceSquaredTo(new(item.X, 0, item.Z))).ThenBy(p => p.DistanceSquaredTo(Actor.Position))
-            .Where(p => _game.Navigation.CanReach(Actor.Position, p)).Cast<Vector3?>().FirstOrDefault();
     }
     private void Fail(string message)
     {
-        _orders.Cancel(); Actor.Stop(); Actor.SetCargo(null); ResetGesture(); _work = Work.Idle;
+        CloseCabinet(); _orders.Cancel(); Actor.Stop(); Actor.SetCargo(null); ResetGesture(); _work = Work.Idle;
         _game.Notify(message, "Any undelivered replacement has been refunded."); _game.Hud?.RefreshInspector();
         StartNextCommand();
     }

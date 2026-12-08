@@ -1,6 +1,6 @@
 # Foundation notes · 0.1.6
 
-These notes describe the preceding foundation. See [Electronics store 0.1.7](ELECTRONICS.md) for the current start, catalog, staffing, wages, registers, traffic and saves.
+These notes describe the preceding foundation. See [Showroom gameplay](ELECTRONICS.md) for the current start, catalog, staffing, wages, registers, traffic and saves.
 
 The furnished starter lot is 12 × 10 metres. The initial fixtures, collection and building are provided with $9,000 in cash. There are no character needs, rent, taxes, wages or financial penalties in this first milestone.
 
@@ -34,7 +34,7 @@ Characters greet with a wave, smile, nod and use small conversational hand gestu
 
 Arrivals have a door chime; checkout has register/receipt sounds; collection and placement have cardboard and object sounds. Footsteps are quiet and spatial. A softly swung original boutique theme plays underneath; music dips during voices. At most two characters speak together, and per-character cooldowns limit repeated chatter. Speech keeps its natural pitch at 3× game speed. Pausing pauses audio as well as tasks.
 
-Use Audio for master, voices, store effects and music levels; M toggles mute. Presentation preferences are separate from the store save and do not change finances or undo history. Vocal phrases are newly written nonsense syllables synthesized locally, not EA/The Sims recordings or dialogue. The shipped game plays local audio and does not need a network or speech-generation service. See Assets/Audio/SOURCES.md for provenance.
+Use Game → Audio settings for master, voices, store effects and music levels; M toggles mute. Presentation preferences are separate from the store save and do not change finances or undo history. Vocal phrases are newly written nonsense syllables synthesized locally, not EA/The Sims recordings or dialogue. The shipped game plays local audio and does not need a network or speech-generation service. See Assets/Audio/SOURCES.md for provenance.
 
 ## Trade
 

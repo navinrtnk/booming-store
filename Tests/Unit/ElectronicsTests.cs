@@ -4,7 +4,7 @@ namespace BoomingStore.Tests;
 public class ElectronicsTests
 {
     [Theory]
-    [InlineData(0, 0)] [InlineData(7, 0)] [InlineData(8, 25)] [InlineData(22, 25)] [InlineData(23, 50)] [InlineData(60, 100)]
+    [InlineData(0, 0)] [InlineData(7, 0)] [InlineData(8, 60)] [InlineData(22, 60)] [InlineData(23, 120)] [InlineData(60, 240)]
     public void PayrollRoundsOnlyWorkedShiftToNearestQuarter(int minutes, int cost)
     {
         var state = new StoreState(); var employee = new EmployeeData();

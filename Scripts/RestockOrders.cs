@@ -15,8 +15,12 @@ public sealed class RestockOrders(StoreState state)
     public bool Collect()
     {
         var item = Target;
-        if (item == null || item.Stock != 0 || Carrying || state.Cash < item.Product.Cost) return false;
-        state.Cash -= item.Product.Cost; state.CarriedItemId = item.Id; return true;
+        if (item == null || item.Stock != 0 || Carrying) return false;
+        var quote = NeighborhoodMarket.Quote(state, item.Product);
+        if (state.Cash < quote) return false;
+        Charge(state, item, quote);
+        state.CarriedItemId = item.Id;
+        return true;
     }
     public StoreItem? Deliver()
     {
@@ -26,7 +30,19 @@ public sealed class RestockOrders(StoreState state)
     }
     public void Cancel()
     {
-        if (Carrying && state.Items.FirstOrDefault(i => i.Id == state.CarriedItemId) is { } item) state.Cash += item.Product.Cost;
+        if (Carrying && state.Items.FirstOrDefault(i => i.Id == state.CarriedItemId) is { } item) Refund(state, item);
         state.CarriedItemId = 0; state.RestockQueue.Clear();
+    }
+    internal static void Charge(StoreState state, StoreItem item, decimal quote)
+    {
+        item.PaidCost = quote;
+        state.Cash -= quote;
+        state.RecordToday().Restocking += quote;
+    }
+
+    internal static void Refund(StoreState state, StoreItem item)
+    {
+        state.Cash += item.UnitCost;
+        state.RecordToday().RestockRefunds += item.UnitCost;
     }
 }

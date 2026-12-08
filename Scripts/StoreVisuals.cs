@@ -57,7 +57,6 @@ public sealed class StoreVisuals
     public void BuildSurroundings(Node3D root)
     {
         Box(root, "Garden", new(60, .18f, 60), new(0, -.3f, 0), Mat("626c7d"));
-        RoundedBox(root, "Foundation", new(12.4f, .3f, 10.4f), new(0, -.18f, 0), Mat("cbcbd1"), .06f);
         Box(root, "Sidewalk", new(22, .12f, 2.5f), new(0, -.16f, 6.5f), Mat("a4aabc"));
         Box(root, "Street", new(60, .08f, 5), new(0, -.22f, 10), Mat("515a6b"));
         for (var x = -16; x <= 16; x += 4)
@@ -103,7 +102,8 @@ public sealed class StoreVisuals
     }
     public void Floors(Node3D root, StoreState state, bool grid)
     {
-        for (var z = 0; z < 10; z++) for (var x = 0; x < 12; x++)
+        for (var z = 5 - state.HalfDepth; z < 5 + state.HalfDepth; z++)
+        for (var x = 6 - state.HalfWidth; x < 6 + state.HalfWidth; x++)
         {
             var type = state.Floors[z * 12 + x];
             Box(root, "Floor", new(grid ? .985f : 1, .07f, grid ? .985f : 1), new(x - 5.5f, -.035f, z - 4.5f), type == 0 ? Floor : type == 1 ? Stone : Noir);
@@ -136,7 +136,7 @@ public sealed class StoreVisuals
         Box(n, "Skirting", new(1, .1f, .17f), new(0, .05f, 0), _wallBase);
         return n;
     }
-    public Node3D Item(Node3D parent, StoreItem item, bool preview = false)
+    public Node3D Item(Node3D parent, StoreItem item, bool preview = false, bool counter = false, bool signage = true)
     {
         var n = Group(parent, "Object" + item.Id, item.Position);
         n.RotationDegrees = new(0, item.Rotation, 0);
@@ -186,6 +186,25 @@ public sealed class StoreVisuals
                     Box(book, "Spine", new(.015f, .06f, .32f), new(-.21f, 0, 0), c);
                 }
                 break;
+            case "sofa":
+            case "loveseat":
+                var width = item.Product.Width;
+                var seats = item.Kind == "sofa" ? 3 : 2;
+                RoundedBox(n, "Frame", new(width, .24f, item.Product.Depth), new(0, .22f, 0), c, .055f);
+                RoundedBox(n, "Back", new(width - .12f, .54f, .18f), new(0, .585f, -.32f), c, .055f);
+                for (var i = 0; i < seats; i++)
+                {
+                    var seatWidth = (width - .28f) / seats;
+                    var x = (i - (seats - 1) / 2f) * seatWidth;
+                    RoundedBox(n, "Seat", new(seatWidth - .018f, .15f, .58f), new(x, .39f, .045f), Linen, .045f);
+                    RoundedBox(n, "Cushion", new(seatWidth - .025f, .34f, .14f), new(x, .64f, -.235f), Linen, .045f);
+                }
+                foreach (var x in new[] { -width / 2 + .07f, width / 2 - .07f })
+                {
+                    RoundedBox(n, "Arm", new(.14f, .52f, .77f), new(x, .37f, 0), c, .035f);
+                    foreach (var z in new[] { -.31f, .31f }) Box(n, "Foot", new(.09f, .13f, .09f), new(x, .065f, z), Oak);
+                }
+                break;
             case "chair":
                 foreach (var x in new[] { -.32f, .32f }) foreach (var z in new[] { -.31f, .31f })
                     Rod(n, "OakLeg", new(x, 0, z), new(x * .9f, .46f, z * .9f), .028f, Oak);
@@ -217,12 +236,18 @@ public sealed class StoreVisuals
                     foreach (var z in new[] { -.9f, .9f }) Box(n, "WovenStripe", new(.022f, .003f, .11f), new(i * .1f, .024f, z), Linen);
                 break;
             case "stockroom":
-                RoundedBox(n, "Cabinet", new(1, 1.75f, .7f), new(0, .875f, 0), c, .02f);
+                Box(n, "CabinetBack", new(1, 1.75f, .055f), new(0, .875f, -.315f), c);
+                foreach (var x in new[] { -.47f, .47f }) Box(n, "CabinetSide", new(.06f, 1.75f, .68f), new(x, .875f, 0), c);
+                foreach (var y in new[] { .12f, .60f, 1.02f, 1.42f }) Box(n, "SupplyShelf", new(.95f, .045f, .65f), new(0, y, 0), Oak);
+                for (var i = 0; i < 6; i++)
+                    RoundedBox(n, "SpareStock", new(.23f, .15f, .23f), new(i % 2 == 0 ? -.28f : .28f, .22f + i / 2 * .45f, -.07f), Linen, .013f);
                 RoundedBox(n, "Top", new(1.04f, .055f, .74f), new(0, 1.78f, 0), Oak);
                 foreach (var x in new[] { -.24f, .24f })
                 {
-                    RoundedBox(n, "Door", new(.45f, 1.62f, .035f), new(x, .87f, .36f), Oak);
-                    Rod(n, "Handle", new(x > 0 ? .05f : -.05f, .8f, .40f), new(x > 0 ? .05f : -.05f, 1.05f, .40f), .012f, Brass);
+                    var side = Mathf.Sign(x);
+                    var hinge = Group(n, side > 0 ? "RightDoor" : "LeftDoor", new(side * .47f, 0, .36f));
+                    RoundedBox(hinge, "Door", new(.45f, 1.62f, .035f), new(-side * .23f, .87f, 0), Oak);
+                    Rod(hinge, "Handle", new(-side * .42f, .8f, .04f), new(-side * .42f, 1.05f, .04f), .012f, Brass);
                 }
                 if (!preview) FloatingLabel.Create(n, LabelLayer, LabelCamera, "SupplySign", "Supplies", new(0, 1.92f, 0), 12);
                 break;
@@ -230,25 +255,40 @@ public sealed class StoreVisuals
                 RoundedBox(n, "Counter", new(1.8f, .94f, .9f), new(0, .47f, 0), c, .025f);
                 RoundedBox(n, "MarbleTop", new(1.86f, .065f, .96f), new(0, .97f, 0), Stone);
                 for (var x = -.8f; x < .85f; x += .09f) Box(n, "Fluting", new(.025f, .78f, .02f), new(x, .48f, .46f), Oak);
-                Cylinder(n, "TabletStand", .08f, .045f, .14f, new(.4f, 1.08f, -.12f), Brass);
-                var tablet = RoundedBox(n, "Register", new(.3f, .21f, .025f), new(.4f, 1.23f, -.12f), Dark); tablet.RotationDegrees = new(-22, 0, 0);
+                CheckoutTablet(n, item.Kind);
                 Text(n, "RegisterLabel", "BOOMING", new(-.24f, 1.007f, .12f), .001f, Dark.AlbedoColor, 24).RotationDegrees = new(-90, 0, 0);
                 break;
         }
-        if (!preview && item.Kind == "checkout")
+        if (counter) CheckoutTablet(n, item.Kind);
+        if (!preview && signage && (item.Kind == "checkout" || counter))
         {
             var sign = FloatingLabel.Create(n, LabelLayer, LabelCamera, "RegisterSign",
-                item.CheckoutOpen ? "OPEN" : "CLOSED", new(-.35f, 1.24f, .25f));
+                item.CheckoutOpen ? "OPEN" : "CLOSED", counter ? new(-.73f, 1.05f, .38f) : new(-.35f, 1.24f, .25f));
             sign.SetTextColor(new Color(item.CheckoutOpen ? "9aebbe" : "ffb5a0"));
         }
         if (!preview && item.ForSale)
         {
             var y = item.Kind switch { "chair" => .98f, "plant" => 1.95f, "lamp" => 1.95f, "vase" => .62f, "shelf" => 2.3f, "checkout" => 1.5f, _ => .4f };
-            if (item.Product.Electronics) y = item.Product.Height + .12f;
+            if (item.Product.Electronics || item.Kind is "sofa" or "loveseat") y = item.Product.Height + .12f;
             FloatingLabel.Create(n, LabelLayer, LabelCamera, "Price",
-                $"${item.Price:0}" + (item.Used ? " · USED" : ""), new(0, y, 0), 13);
+                $"${item.Price:0.00}" + (item.Used ? " · USED" : ""), new(0, y, 0), 13);
         }
         return n;
+    }
+    private void CheckoutTablet(Node3D fixture, string kind)
+    {
+        var center = TradeGestures.TabletCenter(kind);
+        Cylinder(fixture, "TabletStand", .075f, .047f, .13f, center - new Vector3(0, .115f, -.045f), Brass);
+        var tablet = Group(fixture, "Tablet", center);
+        tablet.RotationDegrees = new(24, 0, 0);
+        RoundedBox(tablet, "TabletCase", new(.32f, .22f, .031f), Vector3.Zero, Dark, .012f);
+        var screen = Mat("1e5160", .4f);
+        screen.EmissionEnabled = true;
+        screen.Emission = new("246075");
+        screen.EmissionEnergyMultiplier = .55f;
+        Box(tablet, "CashierTouchscreen", new(.287f, .184f, .003f), new(0, 0, -.017f), screen);
+        for (var i = 0; i < 3; i++)
+            Box(tablet, "CheckoutControl", new(.045f, .026f, .002f), new(-.047f + i * .061f, .028f - i * .025f, -.02f), i == 0 ? Linen : Brass);
     }
     public void Selection(Node3D parent, StoreItem i, string color)
     {

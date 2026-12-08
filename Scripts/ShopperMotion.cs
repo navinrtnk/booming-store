@@ -16,8 +16,11 @@ public static class ShopperMotion
     public static float CruiseSpeed(int profile, bool owner)
     {
         var variation = ((uint)profile * 73 % 101) / 100f;
-        return owner ? 1.10f : Mathf.Lerp(.82f, 1.02f, variation);
+        return owner ? 1.64f : Mathf.Lerp(1.00f, 1.29f, variation);
     }
+
+    public static float WalkingTime(float seconds, float gameSpeed) =>
+        gameSpeed > 0 ? seconds * (gameSpeed < 1 ? Mathf.Lerp(.64f, 1, gameSpeed) : gameSpeed) : 0;
 
     public static float CadenceScale(int profile) => .94f + ((uint)profile * 37 % 101) * .0014f;
 
@@ -47,7 +50,7 @@ public static class ShopperMotion
         {
             var foot = Foot(distance / scale, side == 1, cadenceScale: cadenceScale);
             var forward = foot.Forward + .023f;
-            var reachableHeight = foot.Lift - .861f + Mathf.Sqrt(.864f * .864f - forward * forward - .0001f);
+            var reachableHeight = foot.Lift - .861f + Mathf.Sqrt(Mathf.Max(0, .864f * .864f - forward * forward - .0001f));
             height = Mathf.Min(height, reachableHeight);
         }
         return new Vector3(Mathf.Sin(phase) * .005f * weight,
@@ -93,7 +96,7 @@ public static class ShopperMotion
             var dot = incoming.Dot(outgoing);
             if (dot > .99f) continue;
             if (dot < -.1f) { result.Add(corner); continue; }
-            var radius = Mathf.Min(.12f, Mathf.Min(before.Length(), after.Length()) * .3f);
+            var radius = Mathf.Min(.23f, Mathf.Min(before.Length(), after.Length()) * .32f);
             var entry = corner - incoming * radius; var exit = corner + outgoing * radius;
             var curve = new List<Vector3> { entry };
             for (var step = 1; step <= 6; step++)

@@ -30,7 +30,8 @@ public static class FoundationChecks
             }
             game.SetSpeed(StoreGame.SlowSpeed);
             Check(game.Editing && !game.Open, "Starter shop must be closed and editable.");
-            Check(game.State.Items.Count == 0 && game.State.Cash == 10000, "New electronics store must be empty with $10,000.");
+            await FinanceChecks.Run(game, Check, Frame);
+            await NeighborhoodChecks.Run(game, Check, Frame);
             game.FurnishReviewStore();
             Check(game.State.Items.Count == 17, "Starter collection is incomplete.");
             Check(game.FindChildren("*", "Skeleton3D", true, false).Count == 1, "The shop must contain only its playable shopkeeper before customers arrive.");
@@ -152,7 +153,19 @@ public static class FoundationChecks
                     Check(game.Keeper.MoveTo(new(4.9f, 0, 3.8f)) && game.Keeper.MoveTo(newest), "Could not queue the cashier's next walking command.");
                     Check(game.Keeper.Next?.Position == newest && !game.Keeper.Actor.IsWalking && game.Keeper.CanServe(currentCustomer),
                         "The command interrupted payment or failed to replace the previous next command.");
-                    for (var away = 0; away < 120; away++) await Frame();
+                    var tablet = game.GetNode<Node3D>($"Layout/Object{game.Checkout!.Id}/Tablet/CashierTouchscreen");
+                    var screenNormal = -tablet.GlobalBasis.Z;
+                    Check(screenNormal.Dot((game.Keeper.Actor.GlobalPosition + Vector3.Up * 1.45f - tablet.GlobalPosition).Normalized()) > .45f,
+                        "The checkout screen should face the cashier.");
+                    var tapped = false;
+                    for (var away = 0; away < 120; away++)
+                    {
+                        await Frame();
+                        tapped |= game.Keeper.Actor.GestureAmount > .64f && game.Keeper.Actor.ReachTarget is { } touch &&
+                            touch.DistanceTo(tablet.GlobalPosition) < .14f && game.Keeper.Actor.AttentionTarget == touch;
+                    }
+                    Check(tapped, "Checkout never looked at and reached for the tablet.");
+
                     Check(game.State.Cash == cashBeforeCommand + agreedPrice && game.State.Sales == salesBeforeCommand + basketUnits,
                         "She must finish exactly the current customer before following the next command.");
                     Check(game.Queue.Count > 0 && !game.Shoppers.Any(s => s.State == Shopper.Activity.Paying) && game.Keeper.Actor.Destination == newest,
@@ -211,7 +224,14 @@ public static class FoundationChecks
             Check(game.Audio.IsPaused && game.Keeper.Actor.Position == pausedPosition && empty.Stock == 0 && game.State.Cash == cashBeforeRestock,
                 "Pausing did not pause physical restocking.");
             game.SetSpeed(3);
-            for (var frame = 0; frame < 3000 && game.State.CarriedItemId == 0; frame++) await Frame();
+            var cabinet = game.GetNode<Node3D>($"Layout/Object{game.State.SupplyPoint!.Id}/RightDoor");
+            var openedCabinet = false;
+            for (var frame = 0; frame < 3000 && game.State.CarriedItemId == 0; frame++)
+            {
+                await Frame();
+                openedCabinet |= cabinet.Rotation.Y > .55f;
+            }
+            Check(openedCabinet, "The owner did not open the cabinet before collecting stock.");
             Check(game.State.CarriedItemId == emptyId && empty.Stock == 0, "She did not collect and carry one replacement.");
             Check(game.Keeper.Actor.Position.DistanceTo(start) > 1, "Restocking did not require physical travel.");
             Check(game.State.Cash == cashBeforeRestock - empty.Product.Cost, "The replacement was not charged exactly once.");
@@ -273,7 +293,10 @@ public static class FoundationChecks
             for (var frame = 0; frame < 2500 && game.State.Items.Single(i => i.Id == employeeTarget).Stock == 0; frame++) await Frame();
             Check(game.State.Items.Single(i => i.Id == employeeTarget).Stock == 1 && game.State.Cash + game.State.WageExpense == paidCash + paidWages,
                 "Employee did not physically deliver exactly one paid replacement.");
+            var beforeTraining = game.State.Cash;
             Check(game.Staff.SetRole(0, EmployeeRole.Sales), "Idle employee could not change roles.");
+            Check(game.State.Employees[0].TrainingLevel == 1 && game.State.Cash == beforeTraining - SalesTraining.LevelCost,
+                "First-time Sales assignment should purchase basic training.");
             game.ToggleOpen(); game.SetSpeed(3);
             for (var frame = 0; frame < 2800 && game.Staff.HelpedCustomers == 0; frame++) await Frame();
             Check(game.Staff.HelpedCustomers > 0, "Sales employee did not approach and help a browsing customer.");

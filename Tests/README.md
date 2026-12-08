@@ -1,6 +1,8 @@
 # Foundation checks
 
-Current 0.1.7 results: **127 unit cases and 158 Godot scene checks passed**. Electronics coverage includes tiers/decks and lower-shelf picking, multi-item baskets, clock/traffic/reputation, nearest-quarter payroll and arrears, saved wage blocks, summoned staff, independent restock work positions, archives and restored open status. RegisterChecks drives six real shoppers through two employees to verify first-waiter transfer, even splitting, merging, parallel service, closure during payment, owner auto-opening and persistent manual closure. The expanded suite has a bounded 60,000-frame timeout. Use `--preview-owner --electronics` for isolated renders under `.tools/electronics-review/`. Historical review restrictions below do not describe the successful current unit run.
+Finance checks cover calendar boundaries, settled sales and restocking, payroll vs. cash payments, midnight rent and arrears, layout undo/redo, old saves, and the in-game Day/Week/Month report.
+
+Neighborhood checks run real shoppers through both rival stores while the owner is closed, verify that visible payments settle in the sales ledger, then check closing hours and save restoration. Player-shop checks cover shared front-of-display viewing, matching-stock reroutes, patience, employee reassurance, warning-driven sales help and restocker standby spots, owner conversations and one-time offers, walking through the doorway, touching the cashier-facing tablet, opening the supply cabinet, and serving two registers in parallel. Use `--preview-owner --market` for rendered neighborhood, checkout, and restocking captures in `.tools/neighborhood-review/`.
 
 Run `./scripts/run.ps1 -Test` on Windows with Godot 4.7.2 .NET and .NET 8. The script discovers the same tools as the normal launcher. `-Export` also requires all checks to pass before packaging. On a WSL share, use `pwsh -NoProfile -ExecutionPolicy Bypass -File ./scripts/run.ps1 -Test` if necessary.
 

@@ -15,7 +15,16 @@ public partial class StoreHud : CanvasLayer
     private readonly List<Control> _panels = [];
     private readonly List<Button> _speed = [];
     private static readonly float[] Speeds = [StoreGame.SlowSpeed, StoreGame.MediumSpeed, StoreGame.FastSpeed];
-    private Button _pause = null!;
+    private Button _pause = null!, _sales = null!;
+    private Control _catalogPanel = null!, _inspectorPanel = null!;
+    private Label? _customerMood, _customerConcern;
+    private Button? _chatCustomer, _offerCustomer, _helpCheckout;
+    private Button _customerAlert = null!;
+    private Shopper? _alertedShopper;
+    private readonly HashSet<Control> _collapsed = [];
+    private readonly Dictionary<Control, Button> _panelTabs = [];
+    private readonly Dictionary<Control, Tween> _transitions = [];
+    private int _lastSales = -1;
     private float _lastSpeed = float.NaN;
     private static readonly Color Ink = new("182338"), Muted = new("535e71"), Paper = new("f5f5f8"), Accent = new("775824");
     public void Build(StoreGame game)
@@ -25,15 +34,17 @@ public partial class StoreHud : CanvasLayer
         _root.Theme = new Theme();
         _root.AddThemeFontSizeOverride("font_size", 17);
         var top = Panel(24, 20, -24, 100, true);
-        var row = new HBoxContainer(); row.AddThemeConstantOverride("separation", 16); top.AddChild(row);
-        var brand = new VBoxContainer { CustomMinimumSize = new(200, 0) }; row.AddChild(brand);
-        brand.AddChild(Label("BOOMING STORE", 23)); brand.AddChild(_reputation = Label("Electronics · new business", 12, Muted));
-        row.AddChild(Stat("AVAILABLE CASH", out _cash)); row.AddChild(Stat("SESSION SALES", out _revenue)); var tradingDay = Stat("STORE CLOCK", out _day); tradingDay.CustomMinimumSize = new(180, 0); row.AddChild(tradingDay);
+        var row = new HBoxContainer(); row.AddThemeConstantOverride("separation", 9); top.AddChild(row);
+        var brand = new VBoxContainer { CustomMinimumSize = new(187, 0) }; row.AddChild(brand);
+        brand.AddChild(Label("BOOMING STORE", 21)); brand.AddChild(_reputation = Label("Electronics · new business", 12, Muted));
+        row.AddChild(Stat("AVAILABLE CASH", out _cash)); row.AddChild(Stat("SESSION SALES", out _revenue)); var tradingDay = Stat("STORE CLOCK", out _day); tradingDay.CustomMinimumSize = new(168, 0); row.AddChild(tradingDay);
         row.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
         var actions = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End, SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
+        actions.AddThemeConstantOverride("separation", 3);
         row.AddChild(actions);
+        _day.AddThemeFontSizeOverride("font_size", 17);
         _pause = Button("Pause", game.TogglePause, "Pause or resume · Space");
-        _pause.CustomMinimumSize = new(76, 34); actions.AddChild(_pause);
+        _pause.CustomMinimumSize = new(84, 34); actions.AddChild(_pause);
         var arrows = new[] { "▸", "▸▸", "▸▸▸" };
         var names = new[] { "Slow · 0.6× · 4", "Medium · 1× · 5", "Fast · 2× · 6" };
         for (var i = 0; i < Speeds.Length; i++)
@@ -43,35 +54,62 @@ public partial class StoreHud : CanvasLayer
             button.CustomMinimumSize = new(42, 34); button.ClipText = false;
             actions.AddChild(button); _speed.Add(button);
         }
-        _fullscreen = Button("Full screen", () => game.SetFullscreen(!game.Preferences.Fullscreen), "F11 or Alt+Enter"); actions.AddChild(_fullscreen);
+        _fullscreen = Button("Fullscreen", () => game.SetFullscreen(!game.Preferences.Fullscreen), "F11 or Alt+Enter"); actions.AddChild(_fullscreen);
         actions.AddChild(Button("UI", ToggleChrome, "Tab · show only the top store bar"));
         actions.AddChild(Button("Staff", ShowStaff));
-        actions.AddChild(Button("Audio", ShowAudioSettings, "Sound levels · M mutes"));
-        var gameMenu = Button("Game", ShowGameMenu, "Save F5 · Load F9 · New electronics store"); gameMenu.CustomMinimumSize = new(72, 34); actions.AddChild(gameMenu);
-        _open = Button("Open store  →", game.ToggleOpen); _open.CustomMinimumSize = new(140, 34); StyleButton(_open, true); actions.AddChild(_open);
+        actions.AddChild(_sales = Button("Rivals", ShowSalesOverview, "Compare product and brand sales across all three stores"));
+        actions.AddChild(Button("Overview", ShowStoreOverview, "Day, week and month · O"));
+        var gameMenu = Button("Game", ShowGameMenu, "Save F5 · Load F9 · New neighborhood shop"); gameMenu.CustomMinimumSize = new(72, 34); actions.AddChild(gameMenu);
+        _open = Button("Open store  →", game.ToggleOpen); _open.CustomMinimumSize = new(132, 34); StyleButton(_open, true); actions.AddChild(_open);
 
-        var left = Panel(24, 120, 280, -242);
+        var left = Panel(24, 120, 292, -242); _catalogPanel = (Control)left.GetParent();
         var library = new VBoxContainer(); library.AddThemeConstantOverride("separation", 10); left.AddChild(library);
-        library.AddChild(Label("TECH CATALOG", 12, Accent));
+        library.AddChild(PanelHeading("CATALOG", _catalogPanel));
         var tabs = new GridContainer { Columns = 2 }; tabs.AddThemeConstantOverride("h_separation", 6); tabs.AddThemeConstantOverride("v_separation", 6); library.AddChild(tabs);
-        foreach (var c in new[] { "TVs", "Computers", "Audio", "Displays" })
+        foreach (var c in new[] { "TVs", "Computers", "Audio", "Furniture", "Objects", "Displays", "Decor" })
         { var category = c; tabs.AddChild(Button(c, () => { game.Category = category; RefreshCatalog(); })); }
         var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         library.AddChild(scroll); _catalog = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill }; _catalog.AddThemeConstantOverride("separation", 8); scroll.AddChild(_catalog);
-        library.AddChild(Label("One visible object = one item.\nClick an empty spot to restock it.", 12, Muted));
+        library.AddChild(Wrap("Click an empty display to order one replacement.", 12));
 
-        var right = Panel(-278, 120, -24, 698, false, true);
+        var right = Panel(-310, 120, -24, 742, false, true); _inspectorPanel = (Control)right.GetParent();
+        var details = new VBoxContainer(); right.AddChild(details);
+        details.AddChild(PanelHeading("DETAILS", _inspectorPanel));
         var inspectorScroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
-        right.AddChild(inspectorScroll); _inspector = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill }; _inspector.AddThemeConstantOverride("separation", 10); inspectorScroll.AddChild(_inspector);
+        inspectorScroll.SizeFlagsVertical = Control.SizeFlags.ExpandFill; details.AddChild(inspectorScroll); _inspector = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill }; _inspector.AddThemeConstantOverride("separation", 10); inspectorScroll.AddChild(_inspector);
 
-        var keeperPanel = Panel(24, -224, 280, -122, false, false, true);
+        foreach (var (panel, title, rightSide) in new[] { (_catalogPanel, "Catalog", false), (_inspectorPanel, "Details", true) })
+        {
+            var tab = Button(title + (rightSide ? "  ‹" : "  ›"), () => { _collapsed.Remove(panel); UpdatePanels(); });
+            tab.SetAnchorsAndOffsetsPreset(rightSide ? Control.LayoutPreset.TopRight : Control.LayoutPreset.TopLeft);
+            tab.OffsetLeft = rightSide ? -24 - tab.CustomMinimumSize.X : 24;
+            tab.OffsetTop = 120;
+            tab.OffsetRight = tab.OffsetLeft + tab.CustomMinimumSize.X;
+            tab.OffsetBottom = tab.OffsetTop + tab.CustomMinimumSize.Y;
+            _root.AddChild(tab); _panelTabs.Add(panel, tab);
+        }
+        var keeperPanel = Panel(24, -224, 292, -122, false, false, true);
         var keeperBox = new VBoxContainer(); keeperPanel.AddChild(keeperBox);
         _keeperStatus = Label("Shopkeeper ready", 12); keeperBox.AddChild(_keeperStatus);
         var keeperActions = new HBoxContainer(); keeperBox.AddChild(keeperActions);
         keeperActions.AddChild(Button("Follow F", game.Camera.ToggleFollow));
         keeperActions.AddChild(Button("Stop", game.Keeper.Cancel, "Finish the current customer or delivery, then stop. C resumes checkout."));
         var message = Panel(300, -185, -300, -127, true, false, true);
-        var status = new VBoxContainer(); message.AddChild(status); _status = Label("", 15); _detail = Label("", 12, Muted); status.AddChild(_status); status.AddChild(_detail);
+        var messages = new HBoxContainer(); message.AddChild(messages);
+        var status = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        messages.AddChild(status);
+        _status = Label("", 15); _detail = Label("", 12, Muted); status.AddChild(_status); status.AddChild(_detail);
+        _customerAlert = Button("", () =>
+        {
+            if (_alertedShopper == null) return;
+            if (_collapsed.Remove(_inspectorPanel)) UpdatePanels();
+            _game.InspectShopper(_alertedShopper);
+        }, "Inspect the shopper and see what would help");
+        _customerAlert.CustomMinimumSize = new(255, 34);
+        _customerAlert.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+        _customerAlert.AddThemeStyleboxOverride("normal", Box(new("f5e7ca")));
+        _customerAlert.AddThemeStyleboxOverride("hover", Box(new("efd9ac")));
+        messages.AddChild(_customerAlert);
         var bottom = Panel(24, -114, -24, -43, true, false, true);
         var tools = new HBoxContainer(); tools.AddThemeConstantOverride("separation", 7); bottom.AddChild(tools);
         _mode = Label("DESIGN STUDIO", 12, Accent); _mode.CustomMinimumSize = new(130, 0); _mode.VerticalAlignment = VerticalAlignment.Center; tools.AddChild(_mode);
@@ -86,19 +124,63 @@ public partial class StoreHud : CanvasLayer
         tools.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
         var footer = Label("Floor: walk · Empty spot: stock · IJKL: move · Arrows: camera · F: follow · C: checkout · F11: full screen · M: mute · WASD: pan · Tab: UI · B: shelf deck · Space: pause", 12, new("35493c"));
         footer.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.BottomWide); footer.OffsetTop = -32; footer.OffsetBottom = -10; footer.HorizontalAlignment = HorizontalAlignment.Center; _root.AddChild(footer);
-        RefreshCatalog(); RefreshInspector(); RefreshStats();
+        UpdatePanels(false); RefreshCatalog(); RefreshInspector(); RefreshStats();
     }
     public bool Compact { get; private set; }
     public void ToggleChrome()
     {
-        Compact = !Compact; _game.CancelTool();
-        foreach (var child in _root.GetChildren()) if (child is Control control && child != _panels[0]) control.Visible = !Compact;
+        Compact = !Compact; _game.CancelTool(); UpdatePanels();
+    }
+    private HBoxContainer PanelHeading(string title, Control panel)
+    {
+        var row = new HBoxContainer();
+        var heading = Label(title, 12, Accent);
+        heading.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        heading.VerticalAlignment = VerticalAlignment.Center;
+        row.AddChild(heading);
+        var toggle = Button(panel == _catalogPanel ? "‹" : "›", () => { _collapsed.Add(panel); UpdatePanels(); }, "Collapse " + title.ToLowerInvariant());
+        toggle.CustomMinimumSize = new(30, 24);
+        row.AddChild(toggle);
+        return row;
+    }
+    private void UpdatePanels(bool animate = true)
+    {
+        foreach (var control in _root.GetChildren().OfType<Control>())
+        {
+            if (control == _panels[0]) continue;
+            var tab = _panelTabs.FirstOrDefault(pair => pair.Value == control).Key;
+            var visible = !Compact && (tab == null ? !_collapsed.Contains(control) : _collapsed.Contains(tab));
+            if (_transitions.Remove(control, out var previous)) previous.Kill();
+            if (!animate)
+            {
+                control.Visible = visible;
+                continue;
+            }
+            if (!control.Visible && !visible) continue;
+            control.PivotOffset = new(control == _inspectorPanel ? control.Size.X : 0, control.Size.Y / 2);
+            if (visible && !control.Visible)
+            {
+                control.Modulate = new Color(1, 1, 1, 0);
+                control.Scale = new(.96f, .98f);
+                control.Show();
+            }
+            var tween = CreateTween().SetParallel().SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
+            _transitions[control] = tween;
+            tween.TweenProperty(control, "modulate:a", visible ? 1f : 0f, .18);
+            tween.TweenProperty(control, "scale", visible ? Vector2.One : new Vector2(.96f, .98f), .18);
+            tween.Finished += () =>
+            {
+                control.Visible = visible;
+                _transitions.Remove(control);
+            };
+        }
     }
     private void ShowGameMenu()
     {
         var popup = new AcceptDialog { Title = "Your store", OkButtonText = "Done" }; _root.AddChild(popup);
         var box = new VBoxContainer(); box.AddThemeConstantOverride("separation", 10); popup.AddChild(box);
-        var note = Wrap("Save includes the clock, payroll, employee shifts, prices, shelves and stock. Unpaid basket items return to stock on load. Autosave runs each active real minute and at closing."); note.AddThemeColorOverride("font_color", Paper); box.AddChild(note);
+        var note = Wrap("Save includes the clock, payroll, employee shifts, prices, market history, shelves and stock. Unpaid basket items return to stock on load. Autosave runs each active real minute and at closing."); note.AddThemeColorOverride("font_color", Paper); box.AddChild(note);
+        box.AddChild(Button("Audio settings · M to mute", () => { popup.Hide(); popup.QueueFree(); ShowAudioSettings(); }));
         box.AddChild(Button("Save game · F5", () => { _game.Save(); popup.QueueFree(); }));
         void Confirm(string title, string text, Action action)
         {
@@ -106,7 +188,8 @@ public partial class StoreHud : CanvasLayer
             dialog.Confirmed += () => { action(); dialog.QueueFree(); popup.QueueFree(); }; dialog.Canceled += () => dialog.QueueFree(); dialog.PopupCentered(new(470, 180));
         }
         box.AddChild(Button("Load game · F9", () => Confirm("Load saved game?", "Replace this session with your last save? Unpaid baskets return to stock.", () => _game.TryLoad())));
-        box.AddChild(Button("New electronics store · $10,000", () => Confirm("Start a new store?", "Start with an empty shop and $10,000? This store will be archived first so you can restore it later.", _game.NewStore)));
+        box.AddChild(Button("New neighborhood shop · $5,000", () => Confirm("Start a new store?", "Start with one display table, no stock or employees, and $5,000? This store will be archived first.", _game.NewStore)));
+        if (_game.State.Market != null) box.AddChild(Button("View neighborhood", () => { _game.Camera.ShowNeighborhood(); popup.QueueFree(); }));
         box.AddChild(Button("Restore archived store", () =>
         {
             var archives = new AcceptDialog { Title = "Archived stores", OkButtonText = "Done" }; _root.AddChild(archives);
@@ -120,33 +203,58 @@ public partial class StoreHud : CanvasLayer
             }
             archives.Confirmed += () => archives.QueueFree(); archives.Canceled += () => archives.QueueFree(); archives.PopupCentered(new(480, 350));
         }));
-        popup.Confirmed += () => popup.QueueFree(); popup.Canceled += () => popup.QueueFree(); popup.PopupCentered(new(480, 380));
+        popup.Confirmed += () => popup.QueueFree(); popup.Canceled += () => popup.QueueFree(); popup.PopupCentered(new(480, 435));
     }
     internal void ShowStaff()
     {
         var popup = new AcceptDialog { Title = "Employees & shifts", OkButtonText = "Done" }; _root.AddChild(popup);
-        var box = new VBoxContainer(); box.AddThemeConstantOverride("separation", 9); popup.AddChild(box);
-        var note = Wrap($"Up to 3 employees · $100 per store hour while summoned. Final shifts round to the nearest 15 minutes. 1 store hour = 2 real minutes at 1×. Wages so far: ${_game.State.WageExpense:0.00}; owed: ${_game.State.WagesPayable:0.00}. The owner is unpaid.");
+        var scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        popup.AddChild(scroll);
+        var box = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        box.AddThemeConstantOverride("separation", 9);
+        scroll.AddChild(box);
+        var note = Wrap($"Up to 3 employees · ${Payroll.HourlyRate:N0} per store hour on shift. Shifts round to 15 minutes. The owner is unpaid. Wages ${_game.State.WageExpense:N2} · owed ${_game.State.WagesPayable:N2} · training ${_game.State.TrainingExpense:N2}.");
         note.AddThemeColorOverride("font_color", Paper); box.AddChild(note);
-        void Refresh() { popup.QueueFree(); ShowStaff(); }
+        var training = Wrap("Sales training costs $1,000 per level. Level 1 helps customers who have questions or are waiting. Levels 2–5 improve the odds of a sale on modest price differences.");
+        training.AddThemeColorOverride("font_color", Paper); box.AddChild(training);
+        void Refresh() { popup.Hide(); popup.QueueFree(); ShowStaff(); }
         foreach (var role in Enum.GetValues<EmployeeRole>())
         {
-            var chosen = role; var hire = Button("Hire · " + role, () => { _game.Staff.Hire(chosen); Refresh(); });
-            hire.Disabled = _game.State.Employees.Count >= 3; box.AddChild(hire);
+            var chosen = role;
+            var hire = Button(role == EmployeeRole.Sales ? "Hire Sales · Level 1 · $1,000" : "Hire · " + role,
+                () => { _game.Staff.Hire(chosen); Refresh(); });
+            hire.Disabled = _game.State.Employees.Count >= 3 || role == EmployeeRole.Sales && _game.State.Cash < SalesTraining.LevelCost; box.AddChild(hire);
         }
         for (var i = 0; i < _game.State.Employees.Count; i++)
         {
             var index = i; var employee = _game.State.Employees[i];
             var shift = employee.ClockOutRequested ? "finishing delivery" : employee.Summoned ? $"on shift · {employee.ShiftHours:0.00} h" : "off shift";
-            box.AddChild(Label($"Employee {i + 1} · {employee.Role} · {shift}", 14, Paper));
+            var rank = employee.Role == EmployeeRole.Sales ? $" · Level {employee.TrainingLevel}" : "";
+            box.AddChild(Label($"Employee {i + 1} · {employee.Role}{rank} · {shift}", 14, Paper));
             var row = new HBoxContainer(); box.AddChild(row);
             var clock = Button(employee.Summoned ? "Dismiss / clock out" : "Summon / clock in", () => { if (employee.Summoned) _game.Staff.ClockOut(index); else _game.Staff.Summon(index); Refresh(); });
             clock.Disabled = employee.ClockOutRequested; row.AddChild(clock);
             clock.CustomMinimumSize = new(200, 34);
-            var role = Button("Change role", () => { _game.Staff.SetRole(index, (EmployeeRole)(((int)employee.Role + 1) % 3)); Refresh(); }); role.Disabled = employee.Target != 0 || _game.Staff.HasPayment(employee); row.AddChild(role);
+            var nextRole = (EmployeeRole)(((int)employee.Role + 1) % 3);
+            var needsTraining = nextRole == EmployeeRole.Sales && employee.TrainingLevel == 0;
+            var role = Button($"Assign to {nextRole}", () => { _game.Staff.SetRole(index, nextRole); Refresh(); });
+            role.ClipText = false;
+            role.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            var canAffordTraining = _game.State.Cash >= SalesTraining.LevelCost;
+            var busy = employee.Target != 0 || _game.Staff.HasPayment(employee);
+            role.Disabled = busy || needsTraining && !canAffordTraining;
+            role.TooltipText = busy ? "Available after their current task" : needsTraining ? "Includes $1,000 for Level 1 training" : $"Assign to {nextRole}";
+            row.AddChild(role);
             row.AddChild(Button("Fire", () => { _game.Staff.Dismiss(index); Refresh(); }));
+            if (needsTraining) box.AddChild(Wrap(canAffordTraining ? "First Sales assignment includes $1,000 training." : "You need $1,000 for Level 1 Sales training.", 12, Paper));
+            if (employee.Role == EmployeeRole.Sales && employee.TrainingLevel < SalesTraining.MaxLevel)
+            {
+                var train = Button($"Train to level {employee.TrainingLevel + 1} · $1,000", () => { _game.Staff.TrainSales(index); Refresh(); });
+                train.Disabled = _game.State.Cash < SalesTraining.LevelCost;
+                box.AddChild(train);
+            }
         }
-        popup.Confirmed += () => popup.QueueFree(); popup.Canceled += () => popup.QueueFree(); popup.PopupCentered(new(550, 500));
+        popup.Confirmed += () => popup.QueueFree(); popup.Canceled += () => popup.QueueFree(); popup.PopupCentered(new(565, 560));
     }
     private void ShowAudioSettings()
     {
@@ -192,8 +300,8 @@ public partial class StoreHud : CanvasLayer
         var label = new Label { Text = text, MouseFilter = Control.MouseFilterEnum.Ignore, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
         label.AddThemeFontSizeOverride("font_size", size); label.AddThemeColorOverride("font_color", color ?? Ink); return label;
     }
-    private static Label Wrap(string text, int size = 14)
-    { var label = Label(text, size, Muted); label.AutowrapMode = TextServer.AutowrapMode.WordSmart; label.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming; label.CustomMinimumSize = new(160, 0); return label; }
+    private static Label Wrap(string text, int size = 14, Color? color = null)
+    { var label = Label(text, size, color ?? Muted); label.AutowrapMode = TextServer.AutowrapMode.WordSmart; label.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming; label.CustomMinimumSize = new(160, 0); return label; }
     private static void StyleButton(Button button, bool active = false)
     {
         button.AddThemeStyleboxOverride("normal", Box(active ? Ink : new("e2e7ef")));
@@ -212,12 +320,12 @@ public partial class StoreHud : CanvasLayer
     }
     private static VBoxContainer Stat(string heading, out Label value)
     {
-        var v = new VBoxContainer { CustomMinimumSize = new(135, 0) }; v.AddChild(Label(heading, 11, Muted)); value = Label("", 23); v.AddChild(value); return v;
+        var v = new VBoxContainer { CustomMinimumSize = new(124, 0) }; v.AddChild(Label(heading, 11, Muted)); value = Label("", 23); v.AddChild(value); return v;
     }
     public bool IsOverUi()
     {
         var mouse = _root.GetGlobalMousePosition();
-        return _panels.Any(p => p.Visible && p.GetGlobalRect().HasPoint(mouse)) || _root.GetChildren().OfType<Window>().Any(w => w.Visible);
+        return _panels.Any(p => p.Visible && p.GetGlobalRect().HasPoint(mouse)) || _panelTabs.Values.Any(p => p.Visible && p.GetGlobalRect().HasPoint(mouse)) || _root.GetChildren().OfType<Window>().Any(w => w.Visible);
     }
     private static void Clear(Node n) { foreach (var c in n.GetChildren()) { n.RemoveChild(c); c.QueueFree(); } }
     public void RefreshCatalog()
@@ -230,28 +338,49 @@ public partial class StoreHud : CanvasLayer
             var col = new VBoxContainer(); col.AddThemeConstantOverride("separation", 5); card.AddChild(col);
             var picture = new TextureRect { CustomMinimumSize = new(180, 112), ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered, MouseFilter = Control.MouseFilterEnum.Ignore };
             col.AddChild(picture); _game.Pictures.Request(product, picture);
-            col.AddChild(Label(p.Name, 16)); col.AddChild(Wrap(p.Description, 12));
-            var price = p.Cost;
-            var button = Button($"+  Place  ·  ${price:0}", () => _game.BeginPlace(product.Id));
-            button.Alignment = HorizontalAlignment.Left; col.AddChild(button);
+            col.AddChild(Label(p.Name, 16));
+            if (p.Merchandise) col.AddChild(Label(p.Brand, 12, Accent));
+            col.AddChild(Wrap(p.Description, 12));
+            var row = new HBoxContainer(); col.AddChild(row);
+            var button = Button($"Place ${NeighborhoodMarket.Quote(_game.State, p):N2}", () => _game.BeginPlace(product.Id), "Buy one unit and place it");
+            button.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            row.AddChild(button);
+            if (p.Merchandise && _game.State.Market != null) row.AddChild(Button("Info", () => ShowProductInfo(product), "Compare exact model prices and supplier cost"));
         }
     }
     public void RefreshInspector()
     {
         if (_inspector == null) return;
         Clear(_inspector);
+        _customerMood = _customerConcern = null;
+        _chatCustomer = _offerCustomer = _helpCheckout = null;
+        if (_game.SelectedShopper is { } shopper)
+        {
+            _inspector.AddChild(Label("CUSTOMER", 11, Accent));
+            _inspector.AddChild(_customerMood = Label("", 20));
+            _inspector.AddChild(_customerConcern = Wrap("", 13));
+            _inspector.AddChild(_helpCheckout = Button("Work checkout · C", () => _game.Keeper.ServeCheckout()));
+            _inspector.AddChild(Button("Look closer", () => _game.Camera.ZoomTo(shopper.Position)));
+            _inspector.AddChild(_chatCustomer = Button("Chat about the shop", () => _game.Keeper.ApproachCustomer(shopper, false)));
+            _inspector.AddChild(_offerCustomer = Button("Offer 5% off one item", () => _game.Keeper.ApproachCustomer(shopper, true)));
+            _inspector.AddChild(Wrap("One personal offer per visit. The price goes no lower than your cost.", 12));
+            RefreshCustomer(shopper);
+            return;
+        }
         var item = _game.Selected;
-        _inspector.AddChild(Label(item == null ? "MAKE ROOM FOR YOUR IDEAS" : "OBJECT DETAILS", 11, Accent));
+        _inspector.AddChild(Label(item == null ? "YOUR SHOP" : "SELECTED OBJECT", 11, Accent));
         if (item == null)
         {
             var title = Wrap(_game.Open ? "The doors are open." : $"Welcome to {_game.State.StoreName}.", 21);
             title.AddThemeColorOverride("font_color", Ink); _inspector.AddChild(title);
-            _inspector.AddChild(Wrap(_game.Open ? "Watch shoppers explore your collection. Price, stock and access shape each visit." : "Build your electronics store from an empty room. Add a checkout counter, supply cabinet and shelving from Displays, then stock products. B changes shelf deck."));
+            _inspector.AddChild(Wrap(_game.Open ? "Watch shoppers explore your collection. Price, stock and access shape each visit." : _game.State.Market != null
+                ? "Your table doubles as checkout and supply pickup. Use Info on a TV or sofa to compare prices, then place one to start trading."
+                : "Add a checkout counter, supply cabinet and shelving from Displays, then stock products. B changes shelf deck."));
             _inspector.AddChild(new HSeparator());
-            _inspector.AddChild(Label("01  Your shopkeeper", 16)); _inspector.AddChild(Wrap("Click clear floor space to walk, or use I/J/K/L. Press F to follow her and 1/2/3 for different views.", 13));
+            _inspector.AddChild(Label("Move your shopkeeper", 16)); _inspector.AddChild(Wrap("Click clear floor space to walk, or use I/J/K/L. Press F to follow her and 1/2/3 for different views.", 13));
             _inspector.AddChild(Button("Shelf deck · B", _game.CycleShelfLevel));
-            _inspector.AddChild(Label("02  Curate a collection", 16)); _inspector.AddChild(Wrap("Each visible object is one item. When a customer takes it, click its empty outline to send her for one replacement.", 13));
-            _inspector.AddChild(Label("03  Open the doors", 16)); _inspector.AddChild(Wrap("Press C or choose Work at checkout to serve. Customers wait until you send her; she stays free for your other tasks.", 13));
+            _inspector.AddChild(Label("Restock displays", 16)); _inspector.AddChild(Wrap("Each visible object is one item. When a customer takes it, click its empty outline to send her for one replacement.", 13));
+            _inspector.AddChild(Label("Serve customers", 16)); _inspector.AddChild(Wrap("Press C or choose Work at checkout to serve. Customers wait until you send her; she stays free for your other tasks.", 13));
             _inspector.AddChild(new HSeparator());
             var nameField = new LineEdit { Text = _game.State.StoreName, PlaceholderText = "Your store name", MaxLength = 32, Editable = _game.Editing };
             nameField.AddThemeFontSizeOverride("font_size", 15); _inspector.AddChild(nameField);
@@ -267,16 +396,22 @@ public partial class StoreHud : CanvasLayer
             return;
         }
         _inspector.AddChild(Label(item.Product.Name, 20)); _inspector.AddChild(Wrap(item.Product.Description));
-        var availability = _game.Navigation.HasEntrance && _game.Navigation.Approach(item, _game.Navigation.Entrance) != null;
+        var availability = _game.Navigation.HasEntrance && _game.Navigation.ViewProduct(_game.State, item, _game.Navigation.Entrance) != null;
         _inspector.AddChild(Label(item.ForSale ? (availability ? "●  FOR SALE · ACCESSIBLE" : "●  FOR SALE · BLOCKED") : "●  STORE FIXTURE", 11, availability ? new("42705a") : new("b96545")));
+        if (item.ForSale && _game.State.Market != null) MarketPricing(item);
         _inspector.AddChild(new HSeparator());
         _inspector.AddChild(Label("FINISH", 11, Accent)); Swatches();
         var row = new GridContainer { Columns = 2 }; row.AddThemeConstantOverride("h_separation", 5); _inspector.AddChild(row);
         row.AddChild(EditButton("Move", _game.MoveSelected)); row.AddChild(EditButton("Rotate", _game.Rotate)); row.AddChild(EditButton("Copy", _game.DuplicateSelected));
-        if (item.Kind is "checkout" or "stockroom")
+        if (item.Kind is "checkout" or "stockroom" || item == _game.State.StarterTable && item == _game.Checkout)
         {
-            _inspector.AddChild(Wrap(item.Kind == "checkout" ? "Your shopkeeper serves here. Keep both the customer side and her route behind it clear." : "Your shopkeeper collects one replacement here before carrying it to an empty spot.", 13));
-            if (item.Kind == "checkout")
+            _inspector.AddChild(Wrap(item.Kind switch
+            {
+                "checkout" => "Keep a clear route to both sides of the counter.",
+                "table" => "This table doubles as your starting register and supply pickup.",
+                _ => "Your shopkeeper collects one replacement here before carrying it to an empty spot."
+            }, 13));
+            if (item.Kind != "stockroom")
             {
                 _inspector.AddChild(Button(item.CheckoutOpen ? "Close this register" : "Open this register", () => _game.Registers.SetOpen(item, !item.CheckoutOpen)));
                 _inspector.AddChild(Button("Work at this register · C", () => _game.Keeper.ServeCheckout(item)));
@@ -287,16 +422,42 @@ public partial class StoreHud : CanvasLayer
         _inspector.AddChild(EditButton(item.ForSale ? "Keep as store fixture" : "Mark for sale", _game.ToggleSale));
         _inspector.AddChild(new HSeparator());
         if (item.Used) _inspector.AddChild(Label("USED · AT COST", 16, Accent));
-        _inspector.AddChild(Label($"Retail price       ${item.Price:0}", 18));
-        var prices = new HBoxContainer(); _inspector.AddChild(prices);
-        foreach (var (text, value) in new[] { ("− $5", -5m), ("+ $5", 5m), ("+ $25", 25m) })
-        { var amount = value; var b = EditButton(text, () => _game.ChangePrice(amount)); b.CustomMinimumSize = new(50, 34); b.AddThemeFontSizeOverride("font_size", 12); prices.AddChild(b); }
-        _inspector.AddChild(Wrap($"Unit cost ${item.Product.Cost:0}  ·  Margin ${item.Price - item.Product.Cost:0}\nSuggested retail ${item.Product.Price:0}", 12));
+        if (_game.State.Market == null || !item.ForSale)
+        {
+            _inspector.AddChild(Label($"Shelf price    ${item.Price:N2}", 18));
+            var prices = new HBoxContainer(); _inspector.AddChild(prices);
+            foreach (var (text, value) in new[] { ("− $5", -5m), ("+ $5", 5m), ("+ $25", 25m) })
+            { var amount = value; var b = EditButton(text, () => _game.ChangePrice(amount)); b.CustomMinimumSize = new(50, 34); b.AddThemeFontSizeOverride("font_size", 12); prices.AddChild(b); }
+        }
+        _inspector.AddChild(Wrap($"Unit cost ${item.UnitCost:N2} · Margin ${item.Price - item.UnitCost:N2}\nNext order ${NeighborhoodMarket.Quote(_game.State, item.Product):N2}", 12));
         _inspector.AddChild(Label(item.Stock == 1 ? "On display: 1 item" : "Empty display spot", 17));
         if (item.Stock == 0) _inspector.AddChild(Wrap("Click the empty outline in the shop to send your shopkeeper for one replacement.", 12));
         _inspector.AddChild(EditButton("Remove · recover 70% of stock cost", _game.RemoveSelected));
         _inspector.AddChild(Button("Look closer", () => _game.Camera.ZoomTo(item.Position)));
-        if (!_game.Editing) _inspector.AddChild(Wrap("Close the store and let shoppers finish to edit this object.", 12));
+        if (!_game.Editing) _inspector.AddChild(Wrap("Close the store and let shoppers finish before moving merchandise.", 12));
+    }
+    private void MarketPricing(StoreItem item)
+    {
+        _inspector.AddChild(Label($"Shelf price    ${item.Price:N2}", 18));
+        var priceEdit = new LineEdit { Text = item.Price.ToString("0.00"), Editable = !item.Used, MaxLength = 12, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        var priceRow = new HBoxContainer(); _inspector.AddChild(priceRow); priceRow.AddChild(priceEdit);
+        void ApplyPrice(string price)
+        {
+            if (decimal.TryParse(price, System.Globalization.NumberStyles.AllowDecimalPoint, System.Globalization.CultureInfo.CurrentCulture, out var value))
+                _game.SetPrice(value);
+            else _game.Notify("Enter a numeric shelf price.");
+        }
+        priceEdit.TextSubmitted += ApplyPrice;
+        priceEdit.AddThemeStyleboxOverride("normal", Box(new("ffffff")));
+        priceEdit.AddThemeColorOverride("font_color", Ink);
+        var set = Button("Set", () => ApplyPrice(priceEdit.Text)); set.Disabled = item.Used; priceRow.AddChild(set);
+        if (NeighborhoodMarket.RivalPrice(item.Product, _game.State.WorldHours) != null && !item.Used)
+            _inspector.AddChild(Button("Price 5% below rival", () =>
+            {
+                if (NeighborhoodMarket.RivalPrice(item.Product, _game.State.WorldHours) is { } rival)
+                    _game.SetPrice(NeighborhoodMarket.RoundMoney(rival * .95m));
+            }));
+        _inspector.AddChild(Button("Compare prices", () => ShowProductInfo(item.Product)));
     }
     private Button EditButton(string text, Action action) { var b = Button(text, action); b.Disabled = !_game.Editing; return b; }
     private void Swatches()
@@ -309,19 +470,64 @@ public partial class StoreHud : CanvasLayer
             style.SetBorderWidthAll(active ? 3 : 0); b.AddThemeStyleboxOverride("normal", style); row.AddChild(b);
         }
     }
+    private void RefreshCustomer(Shopper shopper)
+    {
+        if (_customerMood == null || _chatCustomer == null || _offerCustomer == null) return;
+        _customerMood.Text = shopper.Morale.Mood + " · " + (shopper.State switch
+        {
+            Shopper.Activity.Hesitating => "Considering a purchase",
+            Shopper.Activity.WaitingForStock => "Waiting for stock",
+            Shopper.Activity.Queueing => "Waiting to pay",
+            Shopper.Activity.Paying => "At checkout",
+            Shopper.Activity.Leaving or Shopper.Activity.Exiting => "Leaving",
+            _ => "Shopping"
+        });
+        if (_customerConcern != null)
+        {
+            _customerConcern.Visible = shopper.AlertPriority > 0;
+            _customerConcern.Text = shopper.ConcernDetail;
+        }
+        if (_helpCheckout != null) _helpCheckout.Visible = shopper.State == Shopper.Activity.Queueing;
+        _chatCustomer.Disabled = !shopper.CanChatWithOwner;
+        _offerCustomer.Disabled = !shopper.CanReceiveOffer;
+    }
+
+    private void UpdateCustomerAlert()
+    {
+        _alertedShopper = null;
+        foreach (var shopper in _game.Shoppers)
+            if (shopper.AlertPriority > (_alertedShopper?.AlertPriority ?? 0)) _alertedShopper = shopper;
+        _customerAlert.Visible = _alertedShopper != null;
+        if (_alertedShopper == null) return;
+        _customerAlert.Text = _alertedShopper.CurrentConcern switch
+        {
+            Shopper.Concern.CheckoutWait => "Checkout wait · may leave  ›",
+            Shopper.Concern.StockWait => "Stock wait · may leave  ›",
+            _ => $"Customer · {_alertedShopper.ConcernLabel}  ›"
+        };
+        _customerAlert.TooltipText = _alertedShopper.ConcernDetail;
+    }
+
     public void RefreshStats()
     {
         if (_cash == null) return;
-        _fullscreen.Text = _game.Preferences.Fullscreen ? "Windowed" : "Full screen";
+        if (_game.SelectedShopper is { } shopper) RefreshCustomer(shopper);
+        _sales.Visible = _game.State.Market != null;
+        _refreshMarketDialog?.Invoke();
+        _refreshStoreOverview?.Invoke();
+        var sales = _game.State.Sales;
+        if (sales != _lastSales) { _lastSales = sales; RefreshCatalog(); }
+        _fullscreen.Text = _game.Preferences.Fullscreen ? "Windowed" : "Fullscreen";
         _keeperStatus.Text = _game.Keeper.Status; _keeperStatus.TooltipText = _game.Keeper.Status;
         _cash.Text = $"${_game.State.Cash:N0}"; _revenue.Text = $"${_game.State.DayRevenue:N0}";
-        _day.Text = $"D{1 + (int)(_game.State.WorldHours / 24):00} {(_game.Open ? "OPEN" : "CLOSED")}  {StoreClock.Time(_game.State)}";
-        _day.AddThemeFontSizeOverride("font_size", 19);
+        _day.Text = $"D{1 + StoreClock.CalendarDay(_game.State):00} {(_game.Open ? "OPEN" : "CLOSED")}  {StoreClock.Time(_game.State)}";
         _reputation.Text = $"Happy reputation · {StoreClock.Reputation(_game.State):P0}";
-        _cash.TooltipText = $"Wages ${_game.State.WageExpense:0.00} · owed ${_game.State.WagesPayable:0.00} · net profit ${_game.State.Revenue - _game.State.CostOfSales - _game.State.WageExpense:0.00}";
+        var store = _game.State;
+        _cash.TooltipText = $"Wages owed ${store.WagesPayable:N2} · rent owed ${store.RentPayable:N2} · training ${store.TrainingExpense:N2}\nSee Overview for profit and cash flow.";
         _open.Text = _game.Open ? "Close store" : _game.CanOpen ? "Open store  →" : "Finishing up…"; _open.Disabled = !_game.Open && !_game.CanOpen;
         _undo.Disabled = !_game.CanUndo; _redo.Disabled = !_game.CanRedo;
         _status.Text = _game.Status; _detail.Text = _game.StatusDetail;
+        UpdateCustomerAlert();
         _status.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis; _detail.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
         _mode.Text = _game.Open ? $"TRADING · {_game.Shoppers.Count} GUESTS" : _game.Tool == "floor" ? new[] { "SMOKED OAK", "PEARL MARBLE", "NOIR MARBLE" }[_game.FloorStyle] : "DESIGN STUDIO";
         if (_lastSpeed != _game.Speed)

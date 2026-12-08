@@ -25,7 +25,7 @@ public static class ElectronicsChecks
     public static async Task Run(StoreGame game, Action<bool, string> check)
     {
         async Task Frame() => await game.ToSignal(game.GetTree(), SceneTree.SignalName.ProcessFrame);
-        game.NewStore(); check(game.State.Items.Count == 0 && game.State.Cash == 10000 && game.State.Employees.Count == 0, "New game did not reset to empty $10,000 store.");
+        game.NewReviewStore(); check(game.State.Items.Count == 0 && game.State.Cash == 10000 && game.State.Employees.Count == 0, "New game did not reset to empty $10,000 store.");
         Furnish(game);
         var lowerTelevision = game.State.Items.First(i => i.Kind == "tv43");
         game.Camera.ZoomTo(lowerTelevision.Position);
@@ -45,16 +45,16 @@ public static class ElectronicsChecks
         foreach (var item in televisions.Take(3)) { item.RestockNew(); game.StockChanged(item); }
         var employee = new EmployeeData { Summoned = true }; var payrollState = new StoreState();
         Payroll.Advance(payrollState, employee, 10d / 60); Payroll.EndShift(payrollState, employee);
-        check(payrollState.WageExpense == 25 && payrollState.Cash == 9975, "Nearest-quarter shift settlement failed.");
+        check(payrollState.WageExpense == 60 && payrollState.Cash == 9940, "Nearest-quarter shift settlement failed.");
         Payroll.EndShift(payrollState, employee); Payroll.Advance(payrollState, employee, 10);
-        check(payrollState.WageExpense == 25, "Off-shift or repeated clock-out charged wages.");
+        check(payrollState.WageExpense == 60, "Off-shift or repeated clock-out charged wages.");
         employee = new() { Summoned = true }; payrollState = new(); payrollState.Employees.Add(employee);
         Payroll.Advance(payrollState, employee, .34); payrollState = StoreState.Parse(payrollState.Serialize());
         Payroll.Advance(payrollState, payrollState.Employees[0], .16); Payroll.EndShift(payrollState, payrollState.Employees[0]);
-        check(payrollState.WageExpense == 50 && payrollState.Cash == 9950, "Payroll save/load paid the same quarter twice.");
+        check(payrollState.WageExpense == 120 && payrollState.Cash == 9880, "Payroll save/load paid the same quarter twice.");
         var poor = new StoreState { Cash = 5 }; var worker = new EmployeeData(); Payroll.Advance(poor, worker, 1);
-        check(poor.Cash == 0 && poor.WagesPayable == 95, "Insufficient payroll cash lost debt or became negative.");
-        poor.Cash += 100; Payroll.PayArrears(poor); check(poor.WagesPayable == 0 && poor.Cash == 5, "Wage arrears did not settle from later income.");
+        check(poor.Cash == 0 && poor.WagesPayable == 235, "Insufficient payroll cash lost debt or became negative.");
+        poor.Cash += 240; Payroll.PayArrears(poor); check(poor.WagesPayable == 0 && poor.Cash == 5, "Wage arrears did not settle from later income.");
         check(StoreClock.Traffic(18, .5) > StoreClock.Traffic(10, .5) && StoreClock.Traffic(15, .5) > StoreClock.Traffic(2, .5) * 5, "Afternoon/evening and overnight traffic were not distinct.");
         check(StoreClock.Traffic(18, 1) > StoreClock.Traffic(18, 0) * 2, "Customer mood outcomes did not affect traffic.");
         for (var i = 0; i < 30; i++) StoreClock.RecordDeparture(game.State, CustomerMood.Disappointed);
@@ -73,6 +73,16 @@ public static class ElectronicsChecks
         check(game.State.Employees.Any(e => e.Collected) && game.State.WageExpense == paidBeforeLoad, "Paid employee delivery or wages did not survive saving.");
         for (var frame = 0; frame < 2800 && game.State.Items.Any(i => i.Product.Category == "TVs" && i.Stock == 0); frame++) await Frame();
         check(game.State.Items.Where(i => i.Product.Category == "TVs").All(i => i.Stock == 1), "Coordinated employees did not finish shelf replenishment: " + game.Staff.DebugStatus);
+        var actors = game.Staff.Actors.ToArray();
+        var cabinet = game.State.SupplyPoint!;
+        for (var frame = 0; frame < 380 && (actors.Any(actor => actor.IsWalking) ||
+            actors.Any(actor => actor.Position.DistanceTo(cabinet.Position) > 2.55f)); frame++) await Frame();
+        check(actors.All(actor => !actor.IsWalking && actor.Position.DistanceTo(cabinet.Position) < 2.55f),
+            "Idle restockers did not return near the supply cabinet. " + game.Staff.DebugStatus);
+        var pickup = TradeGestures.SupplyApproach(game.Navigation, cabinet, game.Keeper.Actor.Position);
+        check(pickup is { } sourcePoint && actors.All(actor => actor.Position.DistanceTo(sourcePoint) > .85f) &&
+            actors[0].Position.DistanceTo(actors[1].Position) > .80f && actors.All(actor => actor.Position.DistanceTo(lowerTelevision.Position) > 1.42f),
+            "Waiting restockers blocked the cabinet or remained in front of the product.");
         check(game.Staff.ClockOut(0) && !game.State.Employees[0].Summoned && game.Staff.Actors.Count() == 1, "Dismiss/clock-out did not remove active worker.");
         check(game.Staff.Dismiss(1) && game.State.Employees.Count == 1, "Employee could not be fired.");
         game.ToggleOpen(); game.Save(false); var savedHour = game.State.WorldHours; game.TryLoad(false);

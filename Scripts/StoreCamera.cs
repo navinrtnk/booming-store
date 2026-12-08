@@ -12,6 +12,7 @@ public partial class StoreCamera : Camera3D
     public bool Following { get; private set; }
     private float _pitch = .75f, _distance = 19;
     public bool OverUi { get; set; }
+    private float MaxDistance => GetParent() is StoreGame { State.Market: not null } ? 42 : 32;
     public override void _Ready() { Fov = 43; Near = .1f; Far = 150; UpdatePose(); }
     public override void _Process(double delta)
     {
@@ -40,19 +41,35 @@ public partial class StoreCamera : Camera3D
         if (!OverUi && e is InputEventMouseButton { Pressed: true } b)
         {
             if (b.ButtonIndex == MouseButton.WheelUp) _distance = Mathf.Max(4, _distance * .9f);
-            if (b.ButtonIndex == MouseButton.WheelDown) _distance = Mathf.Min(32, _distance * 1.1f);
+            if (b.ButtonIndex == MouseButton.WheelDown) _distance = Mathf.Min(MaxDistance, _distance * 1.1f);
         }
     }
-    public void Home() { Following = false; Yaw = .56f; _pitch = .75f; _distance = 19; Focus = new(.6f, .4f, 0); UpdatePose(); }
+    public void Home()
+    {
+        Following = false; Yaw = .56f; _pitch = .75f;
+        _distance = GetParent() is StoreGame { State.Market: not null } ? 15 : 19;
+        Focus = new(.6f, .4f, 0);
+        UpdatePose();
+    }
+    public void ShowNeighborhood()
+    {
+        Following = false; Yaw = .17f; _pitch = .83f; _distance = 37;
+        Focus = new(.25f, .55f, .25f);
+        UpdatePose();
+    }
     public void ZoomTo(Vector3 point) { Following = false; Focus = point + Vector3.Up * .65f; _distance = 6; _pitch = .45f; UpdatePose(); }
     public void AdjustAngles(float yaw, float pitch, float zoom)
-    { Yaw += yaw; _pitch = Mathf.Clamp(_pitch + pitch, .22f, 1.35f); _distance = Mathf.Clamp(_distance + zoom, 4, 32); }
+    { Yaw += yaw; _pitch = Mathf.Clamp(_pitch + pitch, .22f, 1.35f); _distance = Mathf.Clamp(_distance + zoom, 4, MaxDistance); }
     public void ToggleFollow() { Following = !Following; if (Following) { _distance = 7; _pitch = .4f; } }
     public void SetView(int view)
     {
         Home();
         if (view == 2) { _pitch = .3f; _distance = 7; if (GetParent() is StoreGame game && game.Keeper != null) Focus = game.Keeper.Actor.Position + Vector3.Up * .8f; }
-        if (view == 3) { _pitch = 1.3f; _distance = 19; Yaw = 0; }
+        if (view == 3)
+        {
+            if (GetParent() is StoreGame { State.Market: not null }) { ShowNeighborhood(); return; }
+            _pitch = 1.3f; _distance = 19; Yaw = 0;
+        }
         UpdatePose();
     }
     private void UpdatePose()

@@ -46,13 +46,16 @@ public partial class StoreGame : Node3D
     public int PaintColor { get; private set; }
     public int FloorStyle { get; private set; }
     public StoreItem? Selected { get; private set; }
-    public StoreItem? Checkout => State.Items.FirstOrDefault(i => i.Kind == "checkout" && !i.ForSale);
+    public Shopper? SelectedShopper { get; private set; }
+    public StoreItem? Checkout => State.Items.FirstOrDefault(i => i.Kind == "checkout" && !i.ForSale) ?? State.StarterTable;
     public string Status { get; private set; } = "Your shop, your way. Open the doors when you're ready.";
     public string StatusDetail { get; private set; } = "";
-    public bool CanUndo => Editing && _history.CanUndo;
-    public bool CanRedo => Editing && _history.CanRedo;
-    private Node3D _layout = null!, _floors = null!, _walls = null!, _overlay = null!;
+    public bool CanUndo => Editing && _history.CanUndoWithCash(State);
+    public bool CanRedo => Editing && _history.CanRedoWithCash(State);
+    private Node3D _layout = null!, _floors = null!, _walls = null!, _overlay = null!, _district = null!;
+    private bool? _districtMarket;
     private readonly Dictionary<int, Node3D> _objects = [];
+    private readonly Dictionary<int, float> _openCabinets = [];
     private readonly StoreHistory _history = new();
     private StoreTrading _trading = null!;
     private Product? _placing;
@@ -75,6 +78,7 @@ public partial class StoreGame : Node3D
         Visuals = new(); Visuals.Floor.NormalScale = .42f; Visuals.BuildSurroundings(this);
         _layout = Geometry.Group(this, "Layout"); _floors = Geometry.Group(this, "Floors");
         _walls = Geometry.Group(this, "Walls"); _overlay = Geometry.Group(this, "Placement");
+        _district = Geometry.Group(this, "Neighborhood");
         Camera = new StoreCamera { Current = true }; AddChild(Camera);
         FloatingLabels = new CanvasLayer { Name = "FloatingLabels", Layer = 0 }; AddChild(FloatingLabels);
         Visuals.LabelLayer = FloatingLabels; Visuals.LabelCamera = Camera;
@@ -113,26 +117,29 @@ public partial class StoreGame : Node3D
         if (_quitting) return;
         _quitting = true; if (!_automatedChecks && Hud != null) Save(false); SetProcess(false); Keeper?.SetProcess(false);
         foreach (var actor in People) actor.SetProcess(false);
+        _district.ProcessMode = ProcessModeEnum.Disabled;
         Audio?.StopAll();
         // Godot releases stopped playback on its audio thread; allow its fade-out to drain.
         await Task.Delay(200);
         if (IsInsideTree()) GetTree().Quit(code);
     }
-    private void Seed()
+    private void Seed(bool competition = true)
     {
-        State = new() { KeeperX = 0, KeeperZ = 2.5f };
-        for (var x = -6; x < 6; x++)
+        State = new() { KeeperX = 0, KeeperZ = 2.5f, Market = competition ? new MarketProgress() : null };
+        for (var x = -State.HalfWidth; x < State.HalfWidth; x++)
         {
-            State.Walls.Add(new() { X = x, Z = -5, AlongX = true });
-            State.Walls.Add(new() { X = x, Z = 5, AlongX = true, Kind = x is -1 or 0 ? "door" : "window" });
+            State.Walls.Add(new() { X = x, Z = -State.HalfDepth, AlongX = true });
+            State.Walls.Add(new() { X = x, Z = State.HalfDepth, AlongX = true, Kind = x is -1 or 0 ? "door" : "window" });
         }
-        for (var z = -5; z < 5; z++)
-            foreach (var x in new[] { -6, 6 }) State.Walls.Add(new() { X = x, Z = z, Kind = z >= 1 ? "window" : "wall" });
-        State.Cash = 10000;
+        for (var z = -State.HalfDepth; z < State.HalfDepth; z++)
+            foreach (var x in new[] { -State.HalfWidth, State.HalfWidth }) State.Walls.Add(new() { X = x, Z = z, Kind = z >= 1 ? "window" : "wall" });
+        State.Cash = competition ? 5000 : 10000;
+        if (competition) State.Items.Add(new() { Id = State.NextId++, Kind = "table", X = 0, Z = -1.2f, Price = Catalog.Get("table").Price });
     }
 #if DEBUG
     internal void FurnishReviewStore()
     {
+        Seed(false);
         StoreItem Add(string kind, float x, float z, int color = 0, int rotation = 0, int parent = 0)
         {
             var p = Catalog.Get(kind); var support = State.Items.FirstOrDefault(i => i.Id == parent);
@@ -165,27 +172,92 @@ public partial class StoreGame : Node3D
             State.NextId++; State.Items.Add(item); break;
         }
     }
+    internal bool HasPersonalSpace(PersonActor actor, Vector3 point, float distance, bool includeDestinations = true) =>
+        People.All(other => other == actor || other.Finished || other.Position.DistanceTo(point) >= distance &&
+            (!includeDestinations || !other.IsWalking || other.Destination is not { } goal || goal.DistanceTo(point) >= distance));
+
+    internal Vector3? ConversationSpot(Shopper shopper, PersonActor actor)
+    {
+        var facing = new Vector3(Mathf.Sin(shopper.Rotation.Y), 0, Mathf.Cos(shopper.Rotation.Y));
+        foreach (var angle in new[] { 68f, -68f, 108f, -108f })
+        {
+            var point = shopper.Position + facing.Rotated(Vector3.Up, Mathf.DegToRad(angle)) * 1.13f;
+            if (Navigation.IsSegmentClear(point, shopper.Position) && HasPersonalSpace(actor, point, .78f) &&
+                Navigation.CanReach(actor.Position, point)) return point;
+        }
+        return null;
+    }
+
+    internal Vector3? RestockingSpot(StoreItem item, PersonActor actor)
+    {
+        var center = new Vector3(item.X, 0, item.Z);
+        var half = item.Footprint / 2;
+        var standOff = item.ParentId == 0 ? .34f : .20f;
+        return Enumerable.Range(0, ShopNavigation.Width * ShopNavigation.Depth)
+            .Select(index => ShopNavigation.Point(new(index % ShopNavigation.Width, index / ShopNavigation.Width)))
+            .Where(point => point.DistanceTo(center) is >= .53f and <= 1.8f &&
+                (Math.Abs(point.X - item.X) >= half.X + standOff || Math.Abs(point.Z - item.Z) >= half.Y + standOff))
+            .Where(point => HasPersonalSpace(actor, point, .79f) && Navigation.CanReach(actor.Position, point))
+            .OrderBy(point => point.DistanceSquaredTo(center) + .08f * point.DistanceSquaredTo(actor.Position))
+            .Cast<Vector3?>().FirstOrDefault();
+    }
+
     public void ClearEditHistory() => _history.Clear();
     public void StockChanged(StoreItem item)
     {
-        if (item.Stock == 1 && State.NextKeeperCommand is { Kind: KeeperCommandKind.Restock } next && next.ItemId == item.Id) State.NextKeeperCommand = null;
-        _history.Clear(); Navigation.Rebuild(State); RefreshItem(item);
+        if (item.Stock == 1 && State.NextKeeperCommand is { Kind: KeeperCommandKind.Restock } next && next.ItemId == item.Id)
+            State.NextKeeperCommand = null;
+        _history.Clear();
+        if (item.ParentId == 0 && item.Kind != "rug") Navigation.Rebuild(State);
+        RefreshItem(item);
+    }
+
+    internal void RegisterChanged(StoreItem register)
+    {
+        _history.Clear();
+        RefreshItem(register);
     }
     private static void Clear(Node parent)
     { foreach (var child in parent.GetChildren()) { parent.RemoveChild(child); child.QueueFree(); } }
     internal void Rebuild()
     {
-        Clear(_layout); Clear(_floors); _objects.Clear();
+        _appealMinute = -1;
+        var market = State.Market != null;
+        if (_districtMarket != market)
+        {
+            _districtMarket = market;
+            Clear(_district);
+            NeighborhoodVisuals.Build(_district, this);
+            Camera.Home();
+        }
+        Clear(_layout); Clear(_floors); _objects.Clear(); _openCabinets.Clear();
         _floorGrid = Tool != "select" && Editing; Visuals.Floors(_floors, State, _floorGrid);
-        foreach (var i in State.Items) _objects[i.Id] = Visuals.Item(_layout, i);
+        foreach (var i in State.Items) _objects[i.Id] = Visuals.Item(_layout, i, counter: i == State.StarterTable && i == Checkout);
         RebuildWalls(); Navigation.Rebuild(State); UpdateOverlay(true);
         Hud?.RefreshInspector();
     }
     private void RefreshItem(StoreItem item)
     {
+        _appealMinute = -1;
         if (_objects.Remove(item.Id, out var old)) { _layout.RemoveChild(old); old.QueueFree(); }
-        _objects[item.Id] = Visuals.Item(_layout, item);
+        _objects[item.Id] = Visuals.Item(_layout, item, counter: item == State.StarterTable && item == Checkout);
         UpdateOverlay(true); Hud?.RefreshInspector();
+    }
+    internal void UseCabinet(StoreItem source, float openAmount)
+    {
+        if (source.Kind == "stockroom") _openCabinets[source.Id] = openAmount;
+    }
+    private void UpdateCabinets(float dt)
+    {
+        foreach (var (id, open) in _openCabinets.ToArray())
+        {
+            if (!_objects.TryGetValue(id, out var node) || node.GetNodeOrNull<Node3D>("RightDoor") is not { } right)
+            { _openCabinets.Remove(id); continue; }
+            var angle = Mathf.MoveToward(right.Rotation.Y, open * 1.25f, dt * 3.3f);
+            right.Rotation = new(0, angle, 0);
+            if (node.GetNodeOrNull<Node3D>("LeftDoor") is { } left) left.Rotation = new(0, -angle * .63f, 0);
+            if (open == 0 && angle == 0) _openCabinets.Remove(id);
+        }
     }
     private void RebuildWalls()
     {
@@ -195,11 +267,11 @@ public partial class StoreGame : Node3D
             var cut = CutWalls && (w.AlongX ? (Camera.Position.Z > 0 ? w.Z >= 0 : w.Z <= 0) : (Camera.Position.X > 0 ? w.X >= 0 : w.X <= 0));
             Visuals.Wall(_walls, w, cut);
         }
-        if (State.Walls.Count(w => w.AlongX && w.Z == -5 && w.X >= -2 && w.X <= 1 && w.Kind == "wall") == 4 && (!CutWalls || Camera.Position.Z > 0))
+        if (State.Walls.Count(w => w.AlongX && w.Z == -State.HalfDepth && w.X >= -2 && w.X <= 1 && w.Kind == "wall") == 4 && (!CutWalls || Camera.Position.Z > 0))
         {
-            Geometry.RoundedBox(_walls, "StoreSign", new(3.5f, .84f, .045f), new(0, 2.02f, -4.9f), Visuals.Dark, .025f);
-            Geometry.Text(_walls, "StoreName", State.StoreName.ToUpperInvariant(), new(0, 2.13f, -4.865f), .0044f, new("e6d8b8"), 64);
-            Geometry.Text(_walls, "StoreSubtitle", "E L E C T R O N I C S   /   H O M E   T E C H", new(0, 1.82f, -4.86f), .0013f, new("b8c4b5"), 40);
+            Geometry.RoundedBox(_walls, "StoreSign", new(3.5f, .84f, .045f), new(0, 2.02f, -State.HalfDepth + .1f), Visuals.Dark, .025f);
+            Geometry.Text(_walls, "StoreName", State.StoreName.ToUpperInvariant(), new(0, 2.13f, -State.HalfDepth + .135f), .0044f, new("e6d8b8"), 64);
+            Geometry.Text(_walls, "StoreSubtitle", State.Market == null ? "E L E C T R O N I C S   /   H O M E   T E C H" : "H O M E   /   T E C H", new(0, 1.82f, -State.HalfDepth + .14f), .0013f, new("b8c4b5"), 40);
         }
     }
     public override void _Process(double delta)
@@ -208,16 +280,32 @@ public partial class StoreGame : Node3D
         if (Speed > 0) State.WorldHours += Math.Min(delta, .1) * Speed / StoreClock.SecondsPerHour;
         Visuals.UpdateLighting(StoreClock.Hour(State));
         ProcessReturns(); Staff.Tick((float)Math.Min(delta, .1) * Speed);
+        if (Speed > 0)
+        {
+            var bills = BuildingRent.BillCompletedDays(State);
+            BuildingRent.PayArrears(State);
+            if (bills > 0) Notify($"Rent · ${BuildingRent.DailyRate * bills:N0}", State.RentPayable > 0
+                ? $"${State.RentPayable:N2} outstanding. Rent is paid when cash becomes available."
+                : "Daily building rent paid. See Overview for the breakdown.");
+        }
         Camera.OverUi = Hud.IsOverUi();
         if (_floorGrid != (Tool != "select" && Editing))
         { _floorGrid = Tool != "select" && Editing; Clear(_floors); Visuals.Floors(_floors, State, _floorGrid); }
         var dt = Mathf.Min((float)delta, .1f) * Speed;
-        Shoppers.RemoveAll(s => { if (!s.Finished) return false; StoreClock.RecordDeparture(State, s.Morale.Mood); return true; });
+        if (_openCabinets.Count > 0) UpdateCabinets(dt);
+        Shoppers.RemoveAll(s =>
+        {
+            if (!s.Finished) return false;
+            StoreClock.RecordDeparture(State, s.Morale.Mood);
+            if (SelectedShopper == s) { SelectedShopper = null; Hud.RefreshInspector(); }
+            s.QueueFree();
+            return true;
+        });
         if (Open)
         {
             State.TradingSeconds += dt;
-            var entranceClear = People.All(s => s.Position.DistanceTo(Navigation.Entrance) > .9f);
-            if (_arrivals.Tick(dt, Shoppers.Count, entranceClear, StoreClock.Hour(State), StoreClock.Reputation(State)))
+            var entranceClear = Navigation.HasEntrance && People.All(s => s is not Shopper { State: Shopper.Activity.Arriving or Shopper.Activity.Exiting } && s.Position.DistanceTo(Navigation.Entrance) > .9f);
+            if (_arrivals.Tick(dt, Shoppers.Count, entranceClear, StoreClock.Hour(State), StoreClock.Reputation(State), State.Market != null, MarketAppeal()))
             {
                 var s = new Shopper(); AddChild(s); s.Build(this, _profile++); Shoppers.Add(s);
                 Audio.Play(ShopSound.Door, Navigation.Entrance); Keeper.Welcome(s);
@@ -256,6 +344,7 @@ public partial class StoreGame : Node3D
                 case Key.Key3: Camera.SetView(3); return;
                 case Key.F: Camera.ToggleFollow(); return;
                 case Key.C: Keeper.ServeCheckout(); return;
+                case Key.O: Hud.ShowStoreOverview(); return;
                 case Key.I or Key.J or Key.K or Key.L: Keeper.MoveFromKey(k.Keycode); return;
                 case Key.F5: Save(); return;
                 case Key.F9: TryLoad(); return;
@@ -280,6 +369,12 @@ public partial class StoreGame : Node3D
         var empty = State.Items.Where(i => i.ForSale && i.Stock == 0)
             .FirstOrDefault(i => Camera.UnprojectPosition(i.Position + Vector3.Up * .05f).DistanceTo(m.Position) < 22);
         var item = empty ?? Pick(m.Position);
+        var shopper = PickShopper(m.Position, out var customerDepth);
+        if (shopper != null && (item == null || customerDepth < PickDepth(item, m.Position)))
+        {
+            InspectShopper(shopper);
+            return;
+        }
         if (item is { Stock: 0, ForSale: true }) { Select(null); Keeper.Request(item); return; }
         if (item != null) Select(item);
         else { Select(null); Keeper.MoveTo(point.Value); }
@@ -337,7 +432,7 @@ public partial class StoreGame : Node3D
     {
         if (!Editing && tool != "select") { Notify("Close the store and let shoppers finish before editing."); return; }
         CancelTool(); Tool = tool; _previewState = null;
-        if (tool != "select") Selected = null;
+        if (tool != "select") { Selected = null; SelectedShopper = null; }
         Hud.RefreshInspector();
         Notify(tool switch { "wall" => "Drag to draw walls · $25 per metre", "window" => "Drag to add windows · $45 per metre",
             "door" => "Drag to add doorways · $35 per metre", "floor" => "Click a floor tile to change its finish · $8", "erase" => "Click near a wall to remove it", _ => "Select an object to make it yours." });
@@ -351,10 +446,19 @@ public partial class StoreGame : Node3D
     public void BeginPlace(string kind)
     {
         if (!Editing) { Notify("Close the store and let shoppers finish before furnishing."); return; }
-        CancelTool(); Selected = null; _placing = Catalog.Get(kind); Tool = "place";
+        CancelTool(); SelectedShopper = null; Selected = null; _placing = Catalog.Get(kind); Tool = "place";
         Notify($"Placing {_placing.Name}", "Click to place · R to rotate · Esc to cancel · Small objects snap onto displays"); Hud.RefreshInspector();
     }
-    public void Select(StoreItem? item) { CancelTool(); Selected = item; Hud.RefreshInspector(); UpdateOverlay(true); }
+    internal void InspectShopper(Shopper shopper)
+    {
+        if (!Shoppers.Contains(shopper) || shopper.Finished) return;
+        CancelTool();
+        Selected = null;
+        SelectedShopper = shopper;
+        Hud.RefreshInspector();
+        UpdateOverlay(true);
+    }
+    public void Select(StoreItem? item) { CancelTool(); SelectedShopper = null; Selected = item; Hud.RefreshInspector(); UpdateOverlay(true); }
     public void MoveSelected()
     {
         if (!Editing || Selected == null) return;
@@ -416,43 +520,91 @@ public partial class StoreGame : Node3D
             Geometry.Box(_overlay, "PaintTile", new(.98f, .012f, .98f), new(Mathf.Floor(p.X) + .5f, .01f, Mathf.Floor(p.Z) + .5f), Visuals.Color(2));
         }
     }
-    private static bool InLot(Vector3 p) => p.X >= -6 && p.X < 6 && p.Z >= -5 && p.Z < 5;
+    private bool InLot(Vector3 p) => p.X >= -State.HalfWidth && p.X < State.HalfWidth && p.Z >= -State.HalfDepth && p.Z < State.HalfDepth;
     private void Place()
     {
         UpdateOverlay(true);
         if (_ghost == null || !_previewValid) { Notify("This object needs a clear space inside the store."); return; }
-        var price = _moving != 0 ? 0 : _ghost.Product.Cost * _ghost.Stock;
+        var price = _moving != 0 ? 0 : NeighborhoodMarket.Quote(State, _ghost.Product) * _ghost.Stock;
         if (State.Cash < price) { Notify("You don't have enough cash for that purchase."); return; }
         Remember();
         if (_moving != 0)
         { var item = State.Items.First(i => i.Id == _moving); StoreLayout.MoveItem(State, item, _ghost); Selected = item; _moving = 0; Tool = "select"; }
-        else { var i = _ghost.Copy(); i.Id = State.NextId++; State.Items.Add(i); State.Cash -= price; }
+        else
+        {
+            var item = _ghost.Copy();
+            item.Id = State.NextId++;
+            if (item.Stock > 0) item.PaidCost = price;
+            if (item.Kind == "checkout" && State.StarterTable is { } table && Checkout == table)
+            {
+                Keeper.Cancel();
+                State.KeeperRegisterId = 0;
+            }
+            State.Items.Add(item);
+            Staff.LayoutChanged();
+            ChargeLayout(price, item.Product.Merchandise);
+        }
         Rebuild(); Notify(price > 0 ? $"Added {_ghost.Product.Name} · ${price:0}" : "Layout updated");
     }
     public void RemoveSelected()
     {
         if (!Editing || Selected == null) return;
         var removed = State.Items.Where(i => i.Id == Selected.Id || i.ParentId == Selected.Id).ToArray();
-        var refund = decimal.Round(removed.Sum(i => i.Product.Cost * i.Stock) * .7m, 0);
-        Remember(); foreach (var item in removed) { State.Cash += State.Returns.Count(r => r.ItemId == item.Id) * item.Product.Cost * .7m; State.Returns.RemoveAll(r => r.ItemId == item.Id); State.Items.Remove(item); } if (!State.Items.Any(i => i.Id == State.KeeperRegisterId)) State.KeeperRegisterId = 0; Staff.LayoutChanged(); State.Cash += refund;
-        Selected = null; CancelTool(); Rebuild(); Notify($"Removed object and supported items · ${refund:0} recovered");
+        var refund = decimal.Round(removed.Sum(item => item.UnitCost * item.Stock) * .7m, 0);
+        var remainingRecovery = refund;
+        Remember();
+        var today = State.RecordToday();
+        var lastStocked = Array.FindLastIndex(removed, item => item.Stock > 0);
+        for (var index = 0; index < removed.Length; index++)
+        {
+            var item = removed[index];
+            var stockCost = item.UnitCost * item.Stock;
+            var recovery = index == lastStocked ? remainingRecovery : Math.Min(remainingRecovery, NeighborhoodMarket.RoundMoney(stockCost * .7m));
+            remainingRecovery -= recovery;
+            var buffered = State.Returns.Where(unit => unit.ItemId == item.Id).Sum(unit => unit.PaidCost ?? item.Product.Cost);
+            var bufferedRecovery = buffered * .7m;
+            refund += bufferedRecovery;
+            if (item.Product.Merchandise)
+            {
+                today.StockRecoveries += recovery + bufferedRecovery;
+                today.StockWriteOff += Math.Max(0, stockCost + buffered - recovery - bufferedRecovery);
+            }
+            else today.FixtureRecoveries += recovery + bufferedRecovery;
+            State.Returns.RemoveAll(unit => unit.ItemId == item.Id);
+            State.Items.Remove(item);
+        }
+        if (!State.Items.Any(item => item.Id == State.KeeperRegisterId)) State.KeeperRegisterId = 0;
+        Staff.LayoutChanged();
+        State.Cash += refund;
+        Selected = null; CancelTool(); Rebuild();
+        Notify($"Removed object and supported items · ${refund:N2} recovered");
     }
+
+    private void ChargeLayout(decimal cost, bool merchandise = false)
+    {
+        if (cost == 0) return;
+        State.Cash -= cost;
+        var today = State.RecordToday();
+        if (merchandise) today.Merchandise += cost;
+        else today.Build += cost;
+    }
+
     public void ToggleSale()
     {
         if (!Editing || Selected == null) return;
-        if (Selected.Kind is "checkout" or "stockroom" || Selected.Stock == 0 || State.Items.Any(i => i.ParentId == Selected.Id))
+        if (Selected == State.StarterTable || Selected.Kind is "checkout" or "stockroom" || Selected.Stock == 0 || State.Items.Any(i => i.ParentId == Selected.Id))
         { Notify("Keep the checkout and occupied displays as store fixtures."); return; }
         Remember(); Selected.ForSale = !Selected.ForSale; RefreshItem(Selected);
     }
     public void ChangePrice(decimal amount)
-    { if (!Editing || Selected == null || Selected.Used) return; Remember(); Selected.Price = Math.Clamp(Selected.Price + amount, 1, 99999); RefreshItem(Selected); }
+    { if (Editing && Selected != null) SetPrice(Selected.Price + amount); }
     private List<StoreWall> WallStroke(Vector3 a, Vector3 b)
     {
         var along = Mathf.Abs(a.X - b.X) >= Mathf.Abs(a.Z - b.Z);
         var fixedAxis = Mathf.RoundToInt(along ? a.Z : a.X);
-        fixedAxis = Mathf.Clamp(fixedAxis, along ? -5 : -6, along ? 5 : 6);
-        var start = Mathf.Clamp(Mathf.FloorToInt(along ? a.X : a.Z), along ? -6 : -5, along ? 5 : 4);
-        var end = Mathf.Clamp(Mathf.FloorToInt(along ? b.X : b.Z), along ? -6 : -5, along ? 5 : 4);
+        fixedAxis = Mathf.Clamp(fixedAxis, along ? -State.HalfDepth : -State.HalfWidth, along ? State.HalfDepth : State.HalfWidth);
+        var start = Mathf.Clamp(Mathf.FloorToInt(along ? a.X : a.Z), along ? -State.HalfWidth : -State.HalfDepth, along ? State.HalfWidth - 1 : State.HalfDepth - 1);
+        var end = Mathf.Clamp(Mathf.FloorToInt(along ? b.X : b.Z), along ? -State.HalfWidth : -State.HalfDepth, along ? State.HalfWidth - 1 : State.HalfDepth - 1);
         var result = new List<StoreWall>();
         for (var n = Math.Min(start, end); n <= Math.Max(start, end); n++)
             result.Add(new() { X = along ? n : fixedAxis, Z = along ? fixedAxis : n, AlongX = along, Kind = Tool, Color = PaintColor });
@@ -460,7 +612,7 @@ public partial class StoreGame : Node3D
     }
     private void PaintWalls(Vector3 a, Vector3 b)
     {
-        if (!InLot(a) && !(Mathf.Abs(a.X) <= 6.2f && Mathf.Abs(a.Z) <= 5.2f)) return;
+        if (!InLot(a) && !(Mathf.Abs(a.X) <= State.HalfWidth + .2f && Mathf.Abs(a.Z) <= State.HalfDepth + .2f)) return;
         var walls = WallStroke(a, b);
         foreach (var w in walls)
             foreach (var i in State.Items.Where(i => i.Blocks))
@@ -475,14 +627,14 @@ public partial class StoreGame : Node3D
         if (cost == 0) return;
         if (State.Cash < cost) { Notify("Not enough cash to build this section."); return; }
         Remember(); foreach (var w in changed) { State.Walls.RemoveAll(old => old.Key == w.Key); State.Walls.Add(w); }
-        State.Cash -= cost; Rebuild(); Notify($"Built {changed.Length} metre(s) · ${cost}");
+        ChargeLayout(cost); Rebuild(); Notify($"Built {changed.Length} metre(s) · ${cost}");
     }
     private void PaintFloor(Vector3 p)
     {
         if (!Editing || !InLot(p)) return;
         var tile = ((int)Mathf.Floor(p.Z) + 5) * 12 + (int)Mathf.Floor(p.X) + 6;
         if (State.Floors[tile] == FloorStyle || State.Cash < 8) return;
-        Remember(); State.Floors[tile] = FloorStyle; State.Cash -= 8; Rebuild();
+        Remember(); State.Floors[tile] = FloorStyle; ChargeLayout(8); Rebuild();
     }
     private void EraseWall(Vector3 p)
     {
@@ -496,7 +648,11 @@ public partial class StoreGame : Node3D
     public void Redo() => RestoreHistory(true);
     private void RestoreHistory(bool redo)
     {
-        if (redo ? !CanRedo : !CanUndo) return;
+        if (redo ? !CanRedo : !CanUndo)
+        {
+            if (Editing && (redo ? _history.CanRedo : _history.CanUndo)) Notify("Not enough cash to restore that layout after wages and rent.");
+            return;
+        }
         var keeperPosition = Keeper.Actor.Position;
         State = redo ? _history.Redo(State) : _history.Undo(State);
         State.KeeperX = keeperPosition.X; State.KeeperZ = keeperPosition.Z;
@@ -509,14 +665,14 @@ public partial class StoreGame : Node3D
         if (!CanOpen) { Notify("Your last shoppers are still finishing up."); return; }
         Navigation.Rebuild(State);
         if (!Navigation.HasEntrance) { Notify("Add an accessible doorway or gap in an exterior wall."); return; }
-        if (Checkout == null || State.Items.Count(i => i.Kind == "checkout") is < 1 or > 2)
+        if (Checkout == null || State.Items.Count(i => i.Kind == "checkout") > 2)
         { Notify("Place one or two checkout counters, kept as fixtures."); return; }
         if (!Registers.Registers.Any(r => Navigation.Path(Navigation.Entrance, CheckoutCoordinator.LineSpot(r, 0)) != null))
         { Notify("The checkout is blocked. Leave a clear route from the entrance."); return; }
         if (!Registers.Registers.Any(r => Navigation.CanReach(Keeper.Actor.Position, CheckoutCoordinator.StaffSpot(r))))
         { Notify("Leave a clear route behind the counter so she can serve customers."); return; }
         var available = State.Items.Where(i => i.ForSale && i.Stock > 0).ToArray();
-        var reachable = available.Count(i => Navigation.Approach(i, Navigation.Entrance) != null);
+        var reachable = available.Count(i => Navigation.ViewProduct(State, i, Navigation.Entrance) != null);
         if (reachable == 0) { Notify("Stock at least one accessible object marked for sale."); return; }
         CancelTool(); Selected = null; _history.Clear();
         State.Day++; State.DayWages = 0; State.DayRevenue = 0; State.DayCost = 0; State.DaySales = 0; State.TradingSeconds = 0;
@@ -535,9 +691,11 @@ public partial class StoreGame : Node3D
     public decimal CartValue(Shopper shopper) => _trading.CartValue(shopper.GetInstanceId());
     public bool TakeItem(Shopper shopper, StoreItem item)
     {
-        if (!_trading.TryReserve(shopper.GetInstanceId(), item)) return false;
+        if (!_trading.TryReserve(shopper.GetInstanceId(), item, shopper.PriceFor(item))) return false;
+        shopper.AcceptedOffer(item);
         shopper.HasBasket = true; StockChanged(item); return true;
     }
+    internal bool TryDiscountCart(Shopper shopper) => _trading.TryApplyCourtesyOffer(shopper.GetInstanceId());
     public bool JoinQueue(Shopper shopper)
     {
         if (CartCount(shopper) == 0 && (shopper.Choice == null || !TakeItem(shopper, shopper.Choice))) return false;
@@ -545,12 +703,15 @@ public partial class StoreGame : Node3D
     }
     public void LeaveQueue(Shopper shopper)
     {
-        shopper.HasBasket = false; Queue.Remove(shopper); Registers.RefreshRoutes(); _trading?.Cancel(shopper.GetInstanceId()); if (_trading != null) ProcessReturns();
+        shopper.HasBasket = false;
+        if (Queue.Remove(shopper)) Registers.RefreshRoutes();
+        _trading?.Cancel(shopper.GetInstanceId());
+        if (_trading != null) ProcessReturns();
     }
     public Vector3 QueueSpot(int index)
     {
         if (Checkout == null) return Navigation.Entrance;
-        return Checkout.Position + new Vector3(0, 0, 1.1f + index * .68f).Rotated(Vector3.Up, Mathf.DegToRad(Checkout.Rotation));
+        return CheckoutCoordinator.LineSpot(Checkout, index);
     }
     public Vector3 QueueSpot(Shopper shopper) => Registers.Spot(shopper);
     public StoreItem? RegisterFor(Shopper shopper) => Registers.Find(shopper.RegisterId);
@@ -567,11 +728,14 @@ public partial class StoreGame : Node3D
         if (!CanServe(shopper)) return false;
         var receipt = _trading.Checkout(shopper.GetInstanceId());
         if (receipt == null) return false;
-        var (item, price) = receipt;
-        Payroll.PayArrears(State); StockChanged(item); Audio.Play(ShopSound.Checkout, RegisterFor(shopper)!.Position);
+        var price = receipt.Price;
+        Payroll.PayArrears(State);
+        BuildingRent.PayArrears(State);
+        _history.Clear();
+        Audio.Play(ShopSound.Checkout, RegisterFor(shopper)!.Position);
         var cashier = Keeper.CanServe(shopper) ? Keeper.Actor : Staff.CashierFor(shopper);
         cashier?.React(PersonBeat.Thanks, shopper.Position + Vector3.Up, VoiceLine.Thanks); shopper.React(PersonBeat.Thanks, cashier?.Position + Vector3.Up, VoiceLine.Thanks);
-        Notify($"Sold {receipt.Lines.Count} item(s) · ${price:0}", $"${price - receipt.Lines.Sum(line => line.Item.Product.Cost):0} gross profit · whole basket checked out"); Hud.RefreshInspector(); return true;
+        Notify($"Sold {receipt.Lines.Count} item(s) · ${price:0}", $"${price - receipt.Cost:0} gross profit · whole basket checked out"); Hud.RefreshInspector(); return true;
     }
     public bool Save(bool announce = true)
     {
@@ -583,11 +747,42 @@ public partial class StoreGame : Node3D
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { Notify("Couldn't save the store", ex.Message); return false; }
     }
-    public void NewStore()
+    public void NewStore() => StartNewStore(true);
+    private void StartNewStore(bool competition)
     {
         if (!_automatedChecks && !ArchiveCurrent()) return;
-        Seed(); _resumeSpeed = SlowSpeed; _autosaveSeconds = 0; ApplyLoaded(State); Keeper.BindState(); Hud.RefreshCatalog();
-        Notify("Your electronics store", "$10,000 · furnish the empty shop, add checkout and a supply cabinet, then stock your shelves.");
+        Seed(competition); _resumeSpeed = SlowSpeed; _autosaveSeconds = 0; ApplyLoaded(State);
+        if (competition) Notify("Your neighborhood shop", "$5,000 · compare prices in the catalog, then try a TV or sofa.");
+    }
+#if DEBUG
+    internal void NewReviewStore() => StartNewStore(false);
+#endif
+    public void SetPrice(decimal price)
+    {
+        if (Selected is not { Used: false } item || !Editing && (State.Market == null || !item.ForSale)) return;
+        var shelfPrice = NeighborhoodMarket.RoundMoney(Math.Clamp(price, 1, 99999));
+        if (shelfPrice == item.Price) return;
+        if (Editing) Remember();
+        item.Price = shelfPrice;
+        RefreshItem(item);
+    }
+    private long _appealMinute = -1;
+    private double _appeal = 1;
+    private double MarketAppeal()
+    {
+        if (State.Market == null) return 1;
+        var minute = (long)(State.WorldHours * 60);
+        if (minute == _appealMinute) return _appeal;
+        _appealMinute = minute;
+        var best = .65;
+        foreach (var item in State.Items)
+        {
+            if (!item.ForSale || item.Stock == 0) continue;
+            var offer = NeighborhoodMarket.RivalPrice(item.Product, State.WorldHours);
+            if (offer == null) best = Math.Max(best, 1.05);
+            else if (item.Price <= offer) best = Math.Max(best, 1 + (double)Math.Min(.25m, 1 - item.Price / offer.Value));
+        }
+        return _appeal = best;
     }
     private bool ArchiveCurrent()
     {
@@ -622,31 +817,77 @@ public partial class StoreGame : Node3D
     }
     private void ApplyLoaded(StoreState loaded)
     {
+        _districtMarket = null;
         foreach (var s in Shoppers) s.QueueFree(); Shoppers.Clear(); Queue.Clear();
-        State = loaded; _trading = new(State); Open = loaded.WasOpen; _arrivals.Reset(); _autosaveSeconds = 0; _closing = false; Speed = _resumeSpeed; Audio?.SetPaused(false); Selected = null; _history.Clear();
-        if (Hud != null) { if (State.MigratedFromStackedStock) EnsureSupplyCabinet(); CancelTool(); Rebuild(); Keeper.BindState(); Staff?.Bind(); ProcessReturns(); }
+        State = loaded; _trading = new(State); Open = loaded.WasOpen; _arrivals.Reset(); _autosaveSeconds = 0; _closing = false; Speed = _resumeSpeed; Audio?.SetPaused(false); Selected = null; SelectedShopper = null; _history.Clear();
+        if (Hud != null)
+        {
+            if (State.MigratedFromStackedStock) EnsureSupplyCabinet();
+            CancelTool(); Rebuild(); Keeper.BindState(); Staff?.Bind(); ProcessReturns(); Hud.RefreshCatalog();
+        }
+    }
+    private Shopper? PickShopper(Vector2 screen, out float nearest)
+    {
+        var from = Camera.ProjectRayOrigin(screen);
+        var ray = Camera.ProjectRayNormal(screen);
+        Shopper? picked = null;
+        nearest = float.PositiveInfinity;
+        foreach (var shopper in Shoppers)
+        {
+            if (shopper.Finished) continue;
+            // A short stack of hit spheres covers the body without stealing clicks on the floor.
+            foreach (var height in new[] { .44f, .94f, 1.43f })
+            {
+                var center = shopper.GlobalPosition + Vector3.Up * height;
+                var t = (center - from).Dot(ray);
+                if (t <= 0 || t >= nearest || (from + ray * t).DistanceSquaredTo(center) > .075f) continue;
+                picked = shopper; nearest = t;
+            }
+        }
+        return picked;
     }
     private StoreItem? Pick(Vector2 screen)
     {
-        var origin = Camera.ProjectRayOrigin(screen); var direction = Camera.ProjectRayNormal(screen);
-        StoreItem? selected = null; var nearest = float.PositiveInfinity;
-        foreach (var i in State.Items)
+        StoreItem? selected = null;
+        var nearest = float.PositiveInfinity;
+        foreach (var item in State.Items)
         {
-            var height = i.Kind switch { "shelf" => 2.2f, "lamp" or "plant" => 1.8f, "chair" => 1.1f, "vase" => .53f, "rug" => .03f, "books" or "candle" or "bowl" => .23f, _ => i.Product.Surface > 0 ? i.Product.Surface : 1.1f };
-            if (i.Product.Electronics || i.Product.Levels != null) height = i.Product.Height;
-            if (i.Stock == 0) height = .12f;
-            var size = i.Footprint + (i.Stock == 0 ? Vector2.One * .12f : Vector2.Zero);
-            var min = i.Position - new Vector3(size.X / 2, 0, size.Y / 2); var max = min + new Vector3(size.X, height, size.Y);
-            float near = 0, far = 1000;
-            for (var axis = 0; axis < 3; axis++)
-            {
-                if (Mathf.Abs(direction[axis]) < .00001f) { if (origin[axis] < min[axis] || origin[axis] > max[axis]) { far = -1; break; } continue; }
-                var a = (min[axis] - origin[axis]) / direction[axis]; var b = (max[axis] - origin[axis]) / direction[axis];
-                near = Math.Max(near, Math.Min(a, b)); far = Math.Min(far, Math.Max(a, b));
-            }
-            if (near <= far && (selected?.Id == i.ParentId || near < nearest && selected?.ParentId != i.Id)) { nearest = near; selected = i; }
+            var depth = PickDepth(item, screen);
+            if (!float.IsFinite(depth)) continue;
+            if (selected?.Id == item.ParentId || depth < nearest && selected?.ParentId != item.Id)
+            { nearest = depth; selected = item; }
         }
         return selected;
+    }
+
+    private float PickDepth(StoreItem item, Vector2 screen)
+    {
+        var origin = Camera.ProjectRayOrigin(screen);
+        var direction = Camera.ProjectRayNormal(screen);
+        var height = item.Kind switch
+        {
+            "shelf" => 2.2f, "lamp" or "plant" => 1.8f, "chair" => 1.1f, "vase" => .53f,
+            "rug" => .03f, "books" or "candle" or "bowl" => .23f, _ => item.Product.Surface > 0 ? item.Product.Surface : 1.1f
+        };
+        if (item.Product.Electronics || item.Product.Levels != null) height = item.Product.Height;
+        if (item.Stock == 0) height = .12f;
+        var size = item.Footprint + (item.Stock == 0 ? Vector2.One * .12f : Vector2.Zero);
+        var min = item.Position - new Vector3(size.X / 2, 0, size.Y / 2);
+        var max = min + new Vector3(size.X, height, size.Y);
+        float near = 0, far = 1000;
+        for (var axis = 0; axis < 3; axis++)
+        {
+            if (Mathf.Abs(direction[axis]) < .00001f)
+            {
+                if (origin[axis] < min[axis] || origin[axis] > max[axis]) return float.PositiveInfinity;
+                continue;
+            }
+            var a = (min[axis] - origin[axis]) / direction[axis];
+            var b = (max[axis] - origin[axis]) / direction[axis];
+            near = Math.Max(near, Math.Min(a, b));
+            far = Math.Min(far, Math.Max(a, b));
+        }
+        return near <= far ? near : float.PositiveInfinity;
     }
     public async void Capture()
     {

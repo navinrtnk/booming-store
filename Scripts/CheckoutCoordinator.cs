@@ -5,14 +5,21 @@ namespace BoomingStore;
 /// <summary>Two physical registers, exclusive cashiers and stable per-register queues.</summary>
 public sealed class CheckoutCoordinator(StoreGame game)
 {
-    public IEnumerable<StoreItem> Registers => game.State.Items.Where(i => i.Kind == "checkout" && !i.ForSale).OrderBy(i => i.Id);
+    public IEnumerable<StoreItem> Registers
+    {
+        get
+        {
+            var registers = game.State.Items.Where(i => i.Kind == "checkout" && !i.ForSale).OrderBy(i => i.Id);
+            return game.Checkout == game.State.StarterTable && game.State.StarterTable is { } table ? [table] : registers;
+        }
+    }
     public StoreItem? Find(int id)
     {
         foreach (var item in game.State.Items)
-            if (item.Id == id && item.Kind == "checkout" && !item.ForSale) return item;
+            if (item.Id == id && (item.Kind == "checkout" && !item.ForSale || item == game.Checkout && item == game.State.StarterTable)) return item;
         return null;
     }
-    public static Vector3 StaffSpot(StoreItem register) => register.Position + new Vector3(0, 0, -.95f).Rotated(Vector3.Up, Mathf.DegToRad(register.Rotation));
+    public static Vector3 StaffSpot(StoreItem register) => register.Position + new Vector3(register.Kind == "table" ? -.54f : 0, 0, -.82f).Rotated(Vector3.Up, Mathf.DegToRad(register.Rotation));
     public static Vector3 LineSpot(StoreItem register, int index) => register.Position + new Vector3(0, 0, 1.1f + index * .68f).Rotated(Vector3.Up, Mathf.DegToRad(register.Rotation));
     public IEnumerable<Shopper> Line(int id) => game.Queue.Where(s => s.RegisterId == id);
     public Shopper? Head(int id)
@@ -41,7 +48,7 @@ public sealed class CheckoutCoordinator(StoreGame game)
     public void SetOpen(StoreItem register, bool open)
     {
         if (register.CheckoutOpen == open) return;
-        register.CheckoutOpen = open; game.StockChanged(register); Rebalance(open ? register.Id : 0);
+        register.CheckoutOpen = open; game.RegisterChanged(register); Rebalance(open ? register.Id : 0);
     }
     public void Assign(Shopper shopper)
     {
@@ -68,12 +75,21 @@ public sealed class CheckoutCoordinator(StoreGame game)
     public Vector3 Spot(Shopper shopper)
     {
         var index = Math.Max(0, IndexOf(shopper));
-        if (Find(shopper.RegisterId) is { } register) return LineSpot(register, index);
-        var desired = new Vector3(-1.5f + index % 3 * .75f, 0, 2.5f + index / 3 * .65f);
+        if (Find(shopper.RegisterId) is { } register)
+        {
+            var line = LineSpot(register, index);
+            if (game.Navigation.CanReach(game.Navigation.Entrance, line)) return line;
+            foreach (var side in new[] { index % 2 == 0 ? .78f : -.78f, index % 2 == 0 ? -.78f : .78f })
+            {
+                var alternate = TradeGestures.LocalPoint(register, new(side, 0, 1.1f + Math.Max(0, index - 1) * .58f));
+                if (game.Navigation.CanReach(game.Navigation.Entrance, alternate)) return alternate;
+            }
+        }
+        var desired = new Vector3(-1.5f + index % 3 * .75f, 0, Math.Min(game.State.HalfDepth - .45f, 2.5f + index / 3 * .65f));
         return game.Navigation.CanStand(desired) ? desired : game.Navigation.Entrance;
     }
     public void RefreshRoutes()
     {
-        foreach (var shopper in game.Queue) if (shopper.State == Shopper.Activity.Queueing) shopper.RedirectQueue(Spot(shopper));
+        foreach (var shopper in game.Queue) if (shopper.State == Shopper.Activity.Queueing) shopper.RedirectQueue();
     }
 }

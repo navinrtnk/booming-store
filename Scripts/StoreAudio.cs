@@ -62,7 +62,7 @@ public partial class StoreAudio : Node
         if (!_streams.TryGetValue(name, out var stream)) _streams[name] = stream = GD.Load<AudioStream>("res://Assets/Audio/" + name + ".wav");
         return stream;
     }
-    public void Play(ShopSound sound, Vector3 position)
+    public void Play(ShopSound sound, Vector3 position, bool distant = false)
     {
         if (_paused || _shuttingDown) return;
         var footstep = sound == ShopSound.Step;
@@ -70,8 +70,8 @@ public partial class StoreAudio : Node
         if (player == null) return;
         var name = footstep ? StepClips[_random.Next(StepClips.Length)] : StoreClips[(int)sound];
         player.Stream = Stream(name); player.Position = position; player.PitchScale = .96f + (float)_random.NextDouble() * .08f;
-        player.VolumeDb = footstep ? -10 : -1; player.Play();
-        _eventCounts[sound] = _eventCounts.GetValueOrDefault(sound) + 1;
+        player.VolumeDb = distant ? -19 : footstep ? -10 : -1; player.Play();
+        if (!distant) _eventCounts[sound] = _eventCounts.GetValueOrDefault(sound) + 1;
     }
     private AudioStreamPlayer3D? FindEffectPlayer(bool footstep)
     {

@@ -6,6 +6,7 @@ public enum EmployeeRole { Restocking, Sales, Cashier }
 public sealed class EmployeeData
 {
     public EmployeeRole Role { get; set; }
+    public int TrainingLevel { get; set; }
     public bool Summoned { get; set; } = true;
     public bool ClockOutRequested { get; set; }
     public double ShiftHours { get; set; }
@@ -27,6 +28,9 @@ public sealed class EmployeeManager(StoreGame game)
         public PersonActor Actor = actor;
         public float Timer, Retry;
         public WorkStage Stage;
+        public Shopper? Conversation;
+        public int ClearingDisplay;
+        public Vector3? Standby;
     }
     private readonly List<Worker> _workers = [];
     private readonly Dictionary<int, double> _blockedUntil = [];
@@ -34,11 +38,27 @@ public sealed class EmployeeManager(StoreGame game)
     internal string DebugStatus => string.Join("; ", _workers.Select(w => $"{w.Data.Role} target={w.Data.Target} register={w.Data.RegisterId} carrying={w.Data.Collected} stage={w.Stage} at={w.Actor.Position} to={w.Actor.Destination}"));
     public int HelpedCustomers { get; private set; }
     public bool Busy => _workers.Any(w => w.Data.Target != 0);
+    internal bool UsingSupply => _workers.Any(w => w.Stage is WorkStage.WalkingToSource or WorkStage.Collecting);
     public bool Hire(EmployeeRole role)
     {
         if (!Enum.IsDefined(role) || game.State.Employees.Count >= 3) return false;
-        game.ClearEditHistory(); game.State.Employees.Add(new() { Role = role, Summoned = false });
-        game.Notify("Employee hired", "Use Staff → Summon to start their $100/hour shift."); return true;
+        var employee = new EmployeeData { Role = role, Summoned = false };
+        if (role == EmployeeRole.Sales && !SalesTraining.Train(game.State, employee))
+        { game.Notify("Level 1 sales training costs $1,000."); return false; }
+        game.ClearEditHistory();
+        game.State.Employees.Add(employee);
+        game.Notify("Employee hired", $"Summon them from Staff to start their ${Payroll.HourlyRate:N0}/hour shift.");
+        return true;
+    }
+    public bool TrainSales(int index)
+    {
+        if (index < 0 || index >= game.State.Employees.Count) return false;
+        var employee = game.State.Employees[index];
+        if (employee.Role != EmployeeRole.Sales || !SalesTraining.Train(game.State, employee)) return false;
+        game.ClearEditHistory();
+        if (ActorFor(employee) is { } actor) actor.Say($"Sales · L{employee.TrainingLevel}");
+        game.Notify($"Sales training · Level {employee.TrainingLevel}", "$1,000 training paid.");
+        return true;
     }
     public bool Summon(int index)
     {
@@ -57,6 +77,7 @@ public sealed class EmployeeManager(StoreGame game)
     }
     private void FinishShift(Worker worker)
     {
+        ReleaseConversation(worker);
         ReleaseRegister(worker);
         Payroll.EndShift(game.State, worker.Data); worker.Actor.StopVoice(); worker.Actor.QueueFree(); _workers.Remove(worker);
     }
@@ -65,13 +86,13 @@ public sealed class EmployeeManager(StoreGame game)
         var actor = new PersonActor(); game.AddChild(actor); actor.Build(game, 2 + _workers.Count);
         var position = new Vector3(data.X, 0, data.Z);
         actor.PlaceAt(game.Navigation.CanStand(position) ? position : game.Navigation.Entrance);
-        actor.Say(data.Role == EmployeeRole.Sales ? "Sales assistant" : "Restocking"); var worker = new Worker(data, actor);
+        actor.Say(RoleLabel(data)); var worker = new Worker(data, actor);
         if (data.Role == EmployeeRole.Cashier && data.RegisterManned && game.Registers.Find(data.RegisterId) is { } register && actor.Position.DistanceTo(CheckoutCoordinator.StaffSpot(register)) < .18f) worker.Stage = WorkStage.Serving;
         _workers.Add(worker);
     }
     public void Bind()
     {
-        foreach (var w in _workers) { w.Actor.StopVoice(); w.Actor.QueueFree(); }
+        foreach (var w in _workers) { ReleaseConversation(w); w.Actor.StopVoice(); w.Actor.QueueFree(); }
         _workers.Clear(); _blockedUntil.Clear(); foreach (var data in game.State.Employees.Where(e => e.Summoned)) Spawn(data);
     }
     public void Sync()
@@ -80,9 +101,11 @@ public sealed class EmployeeManager(StoreGame game)
     {
         if (index < 0 || index >= game.State.Employees.Count || !Enum.IsDefined(role)) return false;
         var data = game.State.Employees[index]; if (data.Target != 0 || HasPayment(data)) return false;
+        if (role == EmployeeRole.Sales && data.TrainingLevel == 0 && !SalesTraining.Train(game.State, data))
+        { game.Notify("Level 1 sales training costs $1,000."); return false; }
         game.ClearEditHistory(); if (_workers.FirstOrDefault(w => w.Data == data) is { } previous) ReleaseRegister(previous); data.Role = role;
         var worker = _workers.FirstOrDefault(w => w.Data == data);
-        if (worker != null) { worker.Actor.Stop(); worker.Stage = WorkStage.Idle; worker.Retry = 0; worker.Actor.Say(role == EmployeeRole.Sales ? "Sales assistant" : "Restocking"); }
+        if (worker != null) { worker.Actor.Stop(); worker.Stage = WorkStage.Idle; worker.Retry = 0; ReleaseConversation(worker); worker.Standby = null; worker.ClearingDisplay = 0; TradeGestures.Clear(worker.Actor); worker.Actor.Say(RoleLabel(data)); }
         return true;
     }
     public bool Dismiss(int index)
@@ -104,7 +127,7 @@ public sealed class EmployeeManager(StoreGame game)
             Payroll.Advance(game.State, w.Data, dt / StoreClock.SecondsPerHour);
             w.Retry -= dt;
             if (w.Data.ClockOutRequested && w.Data.Target == 0 && !HasPayment(w.Data)) continue;
-            if (w.Data.Role == EmployeeRole.Cashier) Serve(w, dt); else if (w.Data.Role == EmployeeRole.Sales) Help(w); else Restock(w, dt);
+            if (w.Data.Role == EmployeeRole.Cashier) Serve(w, dt); else if (w.Data.Role == EmployeeRole.Sales) Help(w, dt); else Restock(w, dt);
         }
         for (var index = _workers.Count - 1; index >= 0; index--)
         {
@@ -166,11 +189,9 @@ public sealed class EmployeeManager(StoreGame game)
         }
         if (worker.Stage == WorkStage.WalkingToRegister && !worker.Actor.IsWalking) { worker.Stage = WorkStage.Serving; data.RegisterManned = true; game.Registers.SetOpen(register, true); }
         if (worker.Stage != WorkStage.Serving) return;
-        worker.Actor.Face(register.Position, dt); worker.Actor.Say(register.CheckoutOpen ? "Cashier · open" : "Cashier · closed");
+        worker.Actor.Say(register.CheckoutOpen ? "Cashier · open" : "Cashier · closed");
         var customer = game.Registers.Head(register.Id);
-        worker.Actor.AttentionTarget = customer?.Position + Vector3.Up * 1.4f;
-        worker.Actor.ReachTarget = register.Position + Vector3.Up * 1.1f;
-        worker.Actor.GestureAmount = customer != null ? .22f : 0;
+        TradeGestures.Checkout(worker.Actor, register, customer?.Position + Vector3.Up * 1.4f, customer?.PaymentProgress ?? 0, dt);
     }
     private void Idle(Worker w)
     {
@@ -178,28 +199,62 @@ public sealed class EmployeeManager(StoreGame game)
         var spot = new Vector3(2 + _workers.IndexOf(w) * .7f, 0, 3);
         if (game.Navigation.CanReach(w.Actor.Position, spot)) w.Actor.WalkTo(spot);
     }
-    private void Help(Worker w)
+    private static string RoleLabel(EmployeeData employee) =>
+        employee.Role == EmployeeRole.Sales ? $"Sales · L{employee.TrainingLevel}" : employee.Role.ToString();
+
+    private void Help(Worker w, float dt)
     {
-        if (!game.Open) { Idle(w); return; }
-        if (w.Retry > 0) return;
-        var shopper = game.Shoppers.FirstOrDefault(s => s.State == Shopper.Activity.Browsing);
-        if (shopper == null) { Idle(w); return; }
-        if (w.Actor.Position.DistanceTo(shopper.Position) < 1.5f)
+        if (w.Conversation is { } customer)
         {
-            w.Actor.Stop(); w.Actor.Face(shopper.Position, .5f); w.Actor.React(PersonBeat.Chat, shopper.Position + Vector3.Up, VoiceLine.Greeting);
-            shopper.ReceiveHelp(w.Actor.Position); HelpedCustomers++; w.Retry = 8; return;
+            if (!GodotObject.IsInstanceValid(customer) || !customer.OpenToHelp || w.Actor.ConsumeRouteFailure() || w.Retry <= 0)
+            {
+                ReleaseConversation(w);
+                w.Retry = 1;
+            }
+            else if (!w.Actor.IsWalking)
+            {
+                var distance = w.Actor.Position.DistanceTo(customer.Position);
+                if (distance is >= .72f and <= 1.7f && game.Navigation.IsSegmentClear(w.Actor.Position, customer.Position))
+                {
+                    w.Actor.Face(customer.Position, dt);
+                    if (customer.ReceiveHelp(w.Actor.Position, w.Data.TrainingLevel))
+                    {
+                        w.Actor.React(PersonBeat.Chat, customer.Position + Vector3.Up * 1.42f, VoiceLine.Greeting);
+                        HelpedCustomers++;
+                    }
+                    ReleaseConversation(w);
+                    w.Retry = 2.5f;
+                }
+                else { ReleaseConversation(w); w.Retry = 1; }
+            }
+            return;
         }
-        var spot = WorkPoint(shopper.Position, Vector2.One * .5f, w.Actor);
-        if (spot is { } point) w.Actor.WalkTo(point); w.Retry = 2;
+        if (w.Retry > 0) return;
+        w.Retry = 2;
+        var shoppers = game.Shoppers.Where(s => s.OpenToHelp &&
+                (!s.WaitingForService || s.Morale.WaitSeconds >= 25) && _workers.All(other => other.Conversation != s))
+            .OrderByDescending(s => s.AlertPriority)
+            .ThenByDescending(s => s.WaitingForService ? s.Morale.WaitSeconds : 0)
+            .ThenBy(s => s.Position.DistanceSquaredTo(w.Actor.Position));
+        foreach (var shopper in shoppers)
+        {
+            if (shopper.IsWalking) continue;
+            var spot = game.ConversationSpot(shopper, w.Actor);
+            if (spot is not { } point || !w.Actor.WalkTo(point)) continue;
+            w.Conversation = shopper;
+            shopper.SetSalesResponse(true);
+            w.Retry = 9;
+            return;
+        }
+        Idle(w);
     }
-    private Vector3? WorkPoint(Vector3 target, Vector2 footprint, PersonActor actor)
+
+    private static void ReleaseConversation(Worker worker)
     {
-        var half = footprint / 2 + Vector2.One * .35f;
-        return Enumerable.Range(0, ShopNavigation.Width * ShopNavigation.Depth).Select(i => ShopNavigation.Point(new(i % ShopNavigation.Width, i / ShopNavigation.Width)))
-            .Where(p => Math.Abs(p.X - target.X) >= half.X || Math.Abs(p.Z - target.Z) >= half.Y)
-            .OrderBy(p => p.DistanceSquaredTo(target)).Where(p => game.People.All(other => other == actor || other.Position.DistanceTo(p) > .55f && (other.Destination is not { } goal || other.Finished || goal.DistanceTo(p) > .55f)))
-            .Where(p => game.Navigation.CanReach(actor.Position, p)).Cast<Vector3?>().FirstOrDefault();
+        if (worker.Conversation is { } shopper && GodotObject.IsInstanceValid(shopper)) shopper.SetSalesResponse(false);
+        worker.Conversation = null;
     }
+
     private void Restock(Worker w, float dt)
     {
         var data = w.Data;
@@ -207,43 +262,127 @@ public sealed class EmployeeManager(StoreGame game)
         {
             if (w.Retry > 0 || data.ClockOutRequested) return; w.Retry = 1;
             var empty = game.State.Items.FirstOrDefault(i => i.ForSale && i.Stock == 0 && (!_blockedUntil.TryGetValue(i.Id, out var until) || until <= game.State.WorldHours) && !(game.State.NextKeeperCommand is { Kind: KeeperCommandKind.Restock } next && next.ItemId == i.Id) && !game.State.RestockQueue.Contains(i.Id) && !game.State.Employees.Any(e => e.Target == i.Id));
-            if (empty == null) { Idle(w); return; } data.Target = empty.Id; w.Stage = WorkStage.Idle;
+            if (empty == null) { ReturnToSupply(w); return; }
+            data.Target = empty.Id;
+            w.Standby = null;
+            w.ClearingDisplay = 0;
+            w.Stage = WorkStage.Idle;
         }
         var item = game.State.Items.FirstOrDefault(i => i.Id == data.Target);
         if (item == null || item.Stock != 0 || w.Actor.ConsumeRouteFailure()) { Cancel(w, item); return; }
         if (w.Stage == WorkStage.Idle)
         {
-            if (data.Collected) { DeliverRoute(w, item); return; }
-            var source = game.State.Items.FirstOrDefault(i => i.Kind == "stockroom" && i.Stock == 1);
-            var point = source == null ? null : game.Navigation.Approach(source, w.Actor.Position);
+            if (data.Collected) { if (w.Retry <= 0) DeliverRoute(w, item); return; }
+            if (UsingSupply || game.Keeper.UsingSupply) return;
+            var source = game.State.SupplyPoint;
+            var point = source == null ? null : TradeGestures.SupplyApproach(game.Navigation, source, w.Actor.Position);
+            if (point is { } approach && !game.HasPersonalSpace(w.Actor, approach, .78f)) return;
             if (point == null || !w.Actor.WalkTo(point.Value)) { Cancel(w, item); return; } w.Stage = WorkStage.WalkingToSource;
         }
-        else if (w.Stage == WorkStage.WalkingToSource && !w.Actor.IsWalking) { w.Stage = WorkStage.Collecting; w.Timer = 1.5f; }
+        else if (w.Stage == WorkStage.WalkingToSource && !w.Actor.IsWalking)
+        {
+            if (!game.HasPersonalSpace(w.Actor, w.Actor.Position, .68f, includeDestinations: false)) return;
+            w.Stage = WorkStage.Collecting; w.Timer = TradeGestures.PickupTime;
+        }
         else if (w.Stage == WorkStage.Collecting)
         {
-            w.Timer -= dt; if (w.Timer > 0) return;
-            if (game.State.Cash < item.Product.Cost) { Cancel(w, item); return; }
-            game.State.Cash -= item.Product.Cost; data.Collected = true; w.Actor.SetCargo(item.Product.Name);
+            w.Timer -= dt;
+            if (game.State.SupplyPoint is not { } source) { Cancel(w, item); return; }
+            game.UseCabinet(source, TradeGestures.Pickup(w.Actor, source, TradeGestures.PickupTime - w.Timer, dt));
+            if (w.Timer > 0) return;
+            game.UseCabinet(source, 0); TradeGestures.Clear(w.Actor);
+            var quote = NeighborhoodMarket.Quote(game.State, item.Product);
+            if (game.State.Cash < quote) { Cancel(w, item); return; }
+            RestockOrders.Charge(game.State, item, quote); data.Collected = true; w.Actor.SetCargo(item.Product.Name);
             game.Audio.Play(ShopSound.Pickup, w.Actor.Position); DeliverRoute(w, item);
         }
-        else if (w.Stage == WorkStage.Delivering && !w.Actor.IsWalking) { w.Stage = WorkStage.Placing; w.Timer = 2.2f; }
+        else if (w.Stage == WorkStage.Delivering && !w.Actor.IsWalking)
+        {
+            if (!game.HasPersonalSpace(w.Actor, w.Actor.Position, .70f, includeDestinations: false)) { DeliverRoute(w, item); return; }
+            w.Stage = WorkStage.Placing; w.Timer = TradeGestures.PlacementTime;
+        }
         else if (w.Stage == WorkStage.Placing)
         {
-            w.Timer -= dt; w.Actor.Face(item.Position, dt);
+            if (!game.HasPersonalSpace(w.Actor, w.Actor.Position, .66f, includeDestinations: false)) { DeliverRoute(w, item); return; }
+            w.Timer -= dt; TradeGestures.Placement(w.Actor, item, TradeGestures.PlacementTime - w.Timer, dt);
             if (w.Timer > 0 || item.ParentId == 0 && item.Kind != "rug" && game.People.Any(p => Math.Abs(p.Position.X - item.X) < item.Footprint.X / 2 + .18f && Math.Abs(p.Position.Z - item.Z) < item.Footprint.Y / 2 + .18f)) return;
-            item.RestockNew(); data.Target = 0; data.Collected = false; w.Actor.SetCargo(null);
-            game.Audio.Play(ShopSound.Place, item.Position); game.StockChanged(item); w.Actor.Say("Restocking"); w.Retry = 1;
+            item.RestockNew(); TradeGestures.Clear(w.Actor); data.Target = 0; data.Collected = false; w.Actor.SetCargo(null);
+            game.Audio.Play(ShopSound.Place, item.Position);
+            game.StockChanged(item);
+            w.ClearingDisplay = item.Id;
+            w.Stage = WorkStage.Idle;
+            w.Retry = 0;
+            if (!data.ClockOutRequested) ReturnToSupply(w);
         }
     }
+    private void ReturnToSupply(Worker worker)
+    {
+        var actor = worker.Actor;
+        if (!actor.ConsumeRouteFailure() && worker.Standby is { } reserved &&
+            (actor.IsWalking || actor.Position.DistanceTo(reserved) < .24f && CanWaitAt(worker, reserved, game.State.SupplyPoint))) return;
+        worker.Standby = null;
+        var source = game.State.SupplyPoint;
+        var display = game.State.Items.FirstOrDefault(item => item.Id == worker.ClearingDisplay);
+        var displayFloor = display == null ? Vector3.Zero : new Vector3(display.X, 0, display.Z);
+        // Move to the supply side, keeping the cabinet doors and browsing spots free.
+        var anchor = source?.Position ?? new Vector3(game.State.HalfWidth - .7f, 0, -game.State.HalfDepth + 1);
+        var candidates = Enumerable.Range(0, ShopNavigation.Width * ShopNavigation.Depth)
+            .Select(index => ShopNavigation.Point(new(index % ShopNavigation.Width, index / ShopNavigation.Width)))
+            .Where(point => display == null || point.DistanceTo(displayFloor) >= 1.42f)
+            .Where(point => CanWaitAt(worker, point, source))
+            .OrderBy(point => point.DistanceSquaredTo(anchor) + .15f * point.DistanceSquaredTo(actor.Position));
+        foreach (var point in candidates)
+        {
+            if (!game.Navigation.CanReach(actor.Position, point) || !actor.WalkTo(point)) continue;
+            worker.Standby = point;
+            worker.ClearingDisplay = 0;
+            actor.Say("Restocking");
+            break;
+        }
+    }
+
+    private bool CanWaitAt(Worker worker, Vector3 point, StoreItem? source)
+    {
+        if (!game.Navigation.CanStand(point) || !game.HasPersonalSpace(worker.Actor, point, .85f) ||
+            point.DistanceSquaredTo(game.Navigation.Entrance) < 1.7f * 1.7f ||
+            _workers.Any(other => other != worker && other.Standby is { } reserved && point.DistanceTo(reserved) < .85f)) return false;
+        if (source != null)
+        {
+            var local = (point - source.Position).Rotated(Vector3.Up, -Mathf.DegToRad(source.Rotation));
+            var pickupLane = source.Kind == "stockroom" ? .82f : 1.25f;
+            if (Math.Abs(local.X) < pickupLane && local.Z is > -.28f and < 2.25f) return false;
+            if (source.Kind == "table" && local.X is > -1.12f and < .05f && local.Z is > -1.48f and < -.35f) return false;
+        }
+        foreach (var register in game.Registers.Registers)
+        {
+            if (point.DistanceTo(CheckoutCoordinator.StaffSpot(register)) < .86f) return false;
+            var local = (point - register.Position).Rotated(Vector3.Up, -Mathf.DegToRad(register.Rotation));
+            if (Math.Abs(local.X) < .63f && local.Z is > .6f and < 4.55f) return false;
+        }
+        return game.State.Items.All(item =>
+            !item.ForSale || point.DistanceSquaredTo(new Vector3(item.X, 0, item.Z)) > 6.25f || !BlocksBrowsing(item, point));
+    }
+
+    private static bool BlocksBrowsing(StoreItem item, Vector3 point)
+    {
+        var local = (point - item.Position).Rotated(Vector3.Up, -Mathf.DegToRad(item.Rotation));
+        return Math.Abs(local.X) < Math.Max(.66f, item.Product.Width / 2 + .18f) &&
+            local.Z > -item.Product.Depth / 2 && local.Z < item.Product.Depth / 2 + 1.45f;
+    }
+
     private void DeliverRoute(Worker w, StoreItem item)
     {
-        var point = WorkPoint(item.Position, item.Footprint, w.Actor); w.Actor.SetCargo(item.Product.Name);
-        if (point == null || !w.Actor.WalkTo(point.Value)) { Cancel(w, item); return; } w.Stage = WorkStage.Delivering;
+        var point = game.RestockingSpot(item, w.Actor); w.Actor.SetCargo(item.Product.Name);
+        if (point is not { } stand) { TradeGestures.Clear(w.Actor); w.Stage = WorkStage.Idle; w.Retry = 1; return; }
+        if (!w.Actor.WalkTo(stand)) { Cancel(w, item); return; }
+        w.Stage = WorkStage.Delivering;
     }
     private void Cancel(Worker w, StoreItem? item)
     {
+        if (w.Stage == WorkStage.Collecting && game.State.SupplyPoint is { } source) game.UseCabinet(source, 0);
+        TradeGestures.Clear(w.Actor);
         if (item != null) _blockedUntil[item.Id] = game.State.WorldHours + .05;
-        if (w.Data.Collected && item != null) game.State.Cash += item.Product.Cost;
-        w.Data.Target = 0; w.Data.Collected = false; w.Actor.SetCargo(null); w.Actor.Stop(); w.Stage = WorkStage.Idle; w.Retry = 5;
+        if (w.Data.Collected && item != null) RestockOrders.Refund(game.State, item);
+        w.Data.Target = 0; w.Data.Collected = false; w.Standby = null; w.ClearingDisplay = 0; w.Actor.SetCargo(null); w.Actor.Stop(); w.Stage = WorkStage.Idle; w.Retry = 5;
     }
 }

@@ -4,6 +4,7 @@ namespace BoomingStore;
 public static class StoreClock
 {
     public const double SecondsPerHour = 120;
+    public static int CalendarDay(StoreState state) => (int)(state.WorldHours / 24);
     public static double Hour(StoreState state) => state.WorldHours % 24;
     public static string Time(StoreState state)
     {
