@@ -16,12 +16,12 @@ public sealed class PersonVoice
     public bool IsSpeaking => _envelope != null;
     public float MouthAmount { get; private set; }
 
-    public PersonVoice(PersonActor actor, StoreAudio audio, int profile, bool shopkeeper)
+    public PersonVoice(PersonActor actor, StoreAudio audio, int profile, bool feminine, bool shopkeeper, float pace, bool distant)
     {
         _audio = audio;
-        _feminine = shopkeeper || profile % 5 is 1 or 3 or 4;
-        _pitch = shopkeeper ? 1.035f : .96f + profile % 4 * .025f;
-        _player = new AudioStreamPlayer3D { Name = "CharacterVoice", Bus = "Voices", UnitSize = 10, MaxDistance = 40, PanningStrength = .65f, VolumeDb = -2 };
+        _feminine = feminine;
+        _pitch = shopkeeper ? 1.035f : (.95f + profile % 7 * .017f) * Mathf.Lerp(1, pace, .4f);
+        _player = new AudioStreamPlayer3D { Name = "CharacterVoice", Bus = "Voices", UnitSize = distant ? 5 : 10, MaxDistance = 40, PanningStrength = .65f, VolumeDb = distant ? -15 : -2 };
         actor.AddChild(_player);
     }
     public void Request(VoiceLine? line, float delay)
@@ -46,6 +46,19 @@ public sealed class PersonVoice
         MouthAmount = Mathf.Lerp(MouthAmount, desiredMouth, 1 - Mathf.Exp(-25 * realDelta));
     }
     public void SetPaused(bool paused) => _player.StreamPaused = paused;
+    internal VoiceSave Capture() => new(_next, _delay, _cooldown,
+        IsSpeaking && _player.Stream != null ? Path.GetFileNameWithoutExtension(_player.Stream.ResourcePath) : null,
+        IsSpeaking ? (float)_player.GetPlaybackPosition() : 0, MouthAmount);
+    internal void Restore(VoiceSave? saved)
+    {
+        Stop();
+        if (saved == null) return;
+        _next = saved.Next;
+        _delay = saved.Delay;
+        _cooldown = saved.Cooldown;
+        MouthAmount = saved.Mouth;
+        if (saved.Clip is { } clip) _envelope = _audio.RestoreVoice(_player, clip, _pitch, saved.Playback);
+    }
     public void Stop()
     {
         if (GodotObject.IsInstanceValid(_player)) { _player.StreamPaused = false; _player.Stop(); }

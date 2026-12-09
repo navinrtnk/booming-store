@@ -50,6 +50,18 @@ try {
             -not (Select-String -LiteralPath $sceneLog -Pattern 'SCENE_CHECKS passed=' -SimpleMatch -Quiet)) {
             throw "Godot scene checks failed or timed out. See $sceneLog"
         }
+        foreach ($step in @(
+            @{ Flag = '--save-resume-fixture'; Marker = 'LIVE_FIXTURE saved' },
+            @{ Flag = '--verify-resume'; Marker = 'LIVE_RESUME verified on startup' }
+        )) {
+            $resumeLog = Join-Path $results ($step.Flag.TrimStart('-') + '.log')
+            Invoke-Checked $godot @('--headless', '--path', $projectRoot, '--fixed-fps', '60', '--log-file', $resumeLog,
+                '--quit-after', '60000', '--', $step.Flag)
+            if ((Select-String -LiteralPath $resumeLog -Pattern '^(ERROR:|SCRIPT ERROR:)' -Quiet) -or
+                -not (Select-String -LiteralPath $resumeLog -Pattern $step.Marker -SimpleMatch -Quiet)) {
+                throw "Godot restart check failed or timed out. See $resumeLog"
+            }
+        }
     }
     if ($Export) {
         $version = (Get-Content -LiteralPath 'VERSION' -Raw).Trim()

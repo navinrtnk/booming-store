@@ -7,7 +7,8 @@ namespace BoomingStore;
 public enum KeeperCommandKind { Walk, Restock, Checkout, Stop, Chat, OfferDiscount }
 
 /// <summary>The newest player instruction, held until the current customer or delivery finishes.</summary>
-public sealed record KeeperCommand(KeeperCommandKind Kind, float X = 0, float Z = 0, int ItemId = 0, [property: JsonIgnore] ulong ShopperId = 0)
+public sealed record KeeperCommand(KeeperCommandKind Kind, float X = 0, float Z = 0, int ItemId = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ulong ShopperId = 0)
 {
     [JsonIgnore] public Vector3 Position => new(X, 0, Z);
     [JsonIgnore] public bool TargetsShopper => Kind is KeeperCommandKind.Chat or KeeperCommandKind.OfferDiscount;

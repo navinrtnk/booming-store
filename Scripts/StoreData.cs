@@ -97,10 +97,12 @@ public sealed class StoreWall
     [JsonIgnore] public string Key => $"{X}:{Z}:{AlongX}";
 }
 
-/// <summary>Only settled business data is saved. Shoppers and unpaid reservations are transient.</summary>
+/// <summary>Settled business data with an optional checkpoint of the live session.</summary>
 public sealed class StoreState
 {
-    public int Schema { get; set; } = 6;
+    public int Schema { get; set; } = 7;
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal LiveStoreSave? Live { get; set; }
     public int RentBilledThroughDay { get; set; } = -1;
     public decimal RentPayable { get; set; }
     public decimal RentTotalPaid { get; set; }
@@ -151,7 +153,7 @@ public sealed class StoreState
     public static StoreState Parse(string json)
     {
         var s = JsonSerializer.Deserialize<StoreState>(json, Json) ?? throw new InvalidDataException("Empty save.");
-        if (s.Schema is not (1 or 2 or 3 or 4 or 5 or 6) || string.IsNullOrWhiteSpace(s.StoreName) || s.StoreName.Length > 32 || s.StoreName.Any(char.IsControl) || s.Items == null || s.Walls == null || s.Floors == null || s.Floors.Length != 120 ||
+        if (s.Schema is < 1 or > 7 || string.IsNullOrWhiteSpace(s.StoreName) || s.StoreName.Length > 32 || s.StoreName.Any(char.IsControl) || s.Items == null || s.Walls == null || s.Floors == null || s.Floors.Length != 120 ||
             s.Items.Count > 600 || s.Walls.Count > 300 || s.Floors.Any(f => f is < 0 or > 2) || s.Cash < 0 || s.Cash > 1_000_000_000 ||
             !double.IsFinite(s.TradingSeconds) || s.TradingSeconds < 0 || s.Day < 0 || s.Sales < 0 ||
             s.Revenue < 0 || s.CostOfSales < 0 || s.DayRevenue < 0 || s.DayCost < 0 || s.DaySales < 0)
@@ -193,6 +195,13 @@ public sealed class StoreState
             s.Returns == null || s.Returns.Count > 10000 || s.Returns.Any(r => r == null || !byId.ContainsKey(r.ItemId) || r.PaidCost is < 1 or > 99999) ||
             s.Items.Any(i => i.NewPrice < 0 || i.NewPrice > 99999 || i.Used && i.Stock > 0 && i.Price != i.UnitCost))
             throw new InvalidDataException("Invalid employees or returned stock.");
+        var availableLooks = Enumerable.Range(CharacterCast.FirstEmployeeLook, CharacterCast.EmployeeLimit - CharacterCast.FirstEmployeeLook).ToHashSet();
+        foreach (var employee in s.Employees)
+            if (!availableLooks.Remove(employee.Appearance))
+            {
+                employee.Appearance = availableLooks.Min();
+                availableLooks.Remove(employee.Appearance);
+            }
         // Existing sales employees already worked as basic assistants before paid training was added.
         foreach (var employee in s.Employees.Where(employee => employee.Role == EmployeeRole.Sales && employee.TrainingLevel == 0))
             employee.TrainingLevel = 1;
@@ -208,7 +217,11 @@ public sealed class StoreState
             s.RestockQueue.Any(id => !byId.TryGetValue(id, out var item) || item.Stock != 0 || !item.ForSale || s.Employees.Any(e => e.Target == id)) ||
             s.CarriedItemId != 0 && (s.RestockQueue.Count == 0 || s.RestockQueue[0] != s.CarriedItemId))
             throw new InvalidDataException("Invalid shopkeeper or restocking state.");
-        if (s.NextKeeperCommand?.TargetsShopper == true) s.NextKeeperCommand = null;
+        if (s.Schema < 7 || s.Live == null)
+        {
+            s.Live = null;
+            if (s.NextKeeperCommand?.TargetsShopper == true) s.NextKeeperCommand = null;
+        }
         if (s.NextKeeperCommand is { } next && (!Enum.IsDefined(next.Kind) || !next.Position.IsFinite() ||
             Math.Abs(next.X) >= s.HalfWidth || Math.Abs(next.Z) >= s.HalfDepth || next.Kind == KeeperCommandKind.Restock &&
             (!byId.TryGetValue(next.ItemId, out var nextItem) || nextItem.Stock != 0 || !nextItem.ForSale)))
@@ -227,7 +240,8 @@ public sealed class StoreState
             if (w == null || w.Kind is not ("wall" or "window" or "door") || w.Color < 0 || w.Color >= Catalog.Colors.Length ||
                 w.X < -s.HalfWidth || w.Z < -s.HalfDepth || w.X > s.HalfWidth - (w.AlongX ? 1 : 0) || w.Z > s.HalfDepth - (w.AlongX ? 0 : 1) || !walls.Add(w.Key))
                 throw new InvalidDataException("Invalid wall in save.");
-        s.Schema = 6;
+        if (s.Live != null) LiveSaveValidation.Check(s, byId);
+        s.Schema = 7;
         s.NextId = Math.Max(1, Math.Max(s.NextId, s.Items.Select(i => i.Id).DefaultIfEmpty(0).Max() + 1));
         return s;
     }

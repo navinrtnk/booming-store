@@ -6,6 +6,7 @@ public sealed class CustomerMorale
 {
     public const double DeclineStarts = 60, NeutralStarts = 90, DisappointedStarts = 150, LeavesAt = 180;
     public double WaitSeconds { get; private set; }
+    internal void Restore(double seconds) => WaitSeconds = seconds;
     public double Value => Math.Clamp(1 - Math.Max(0, WaitSeconds - DeclineStarts) / (LeavesAt - DeclineStarts), 0, 1);
     public CustomerMood Mood => WaitSeconds < NeutralStarts ? CustomerMood.Happy : WaitSeconds < DisappointedStarts ? CustomerMood.Neutral : CustomerMood.Disappointed;
     public bool ReadyToLeave => WaitSeconds >= LeavesAt;

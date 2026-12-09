@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Navin Ratnayake (@navinrtnk). All rights reserved.
 using System.Security.Cryptography;
 using System.Text.Json;
+using Godot;
 using Xunit;
 
 namespace BoomingStore.Tests;
@@ -47,19 +48,74 @@ public class PresentationTests
     [Theory]
     [InlineData(PersonBeat.Greeting)] [InlineData(PersonBeat.Admire)] [InlineData(PersonBeat.Chat)]
     [InlineData(PersonBeat.Thanks)] [InlineData(PersonBeat.Work)]
-    public void SocialGesturesEaseInStayRestrainedAndSettle(PersonBeat beat)
+    [InlineData(PersonBeat.Hello)] [InlineData(PersonBeat.Listen)] [InlineData(PersonBeat.Concern)]
+    public void SocialGesturesEaseInAndSettle(PersonBeat beat)
     {
         var expression = new PersonExpression(); expression.Start(beat, null);
-        Assert.Equal(0, expression.Sample(true).Weight);
+        Assert.Equal(0, expression.Sample(PersonTemperament.Warm).Weight);
         var greatest = 0f;
         for (var frame = 0; frame < 240; frame++)
         {
-            expression.Advance(1 / 60f); var pose = expression.Sample(true); greatest = Math.Max(greatest, pose.Weight);
-            Assert.InRange(pose.Body.Length(), 0, .02f); Assert.InRange(pose.Head.Length(), 0, .07f);
-            Assert.InRange(pose.Torso.Length(), 0, .06f); Assert.InRange(pose.Smile, 0, .221f);
-            Assert.InRange(pose.Wave, 0, 1); Assert.InRange(pose.Explain, 0, 1);
+            expression.Advance(1 / 60f); var pose = expression.Sample(PersonTemperament.Exuberant); greatest = Math.Max(greatest, pose.Weight);
+            Assert.InRange(pose.Body.Length(), 0, .06f); Assert.InRange(pose.Head.Length(), 0, .17f);
+            Assert.InRange(pose.Torso.Length(), 0, .20f); Assert.InRange(pose.Smile, 0, .68f);
+            Assert.InRange(pose.Wave, 0, 1); Assert.InRange(pose.Lead, 0, 1); Assert.InRange(pose.Support, 0, 1);
+            Assert.InRange(pose.Brow, 0, .40f); Assert.InRange(pose.Concern, 0, .64f);
         }
-        Assert.Equal(1, greatest); Assert.Equal(0, expression.Sample(true).Weight);
+        Assert.Equal(1, greatest); Assert.Equal(0, expression.Sample(PersonTemperament.Warm).Weight);
+    }
+
+    [Theory]
+    [InlineData(true)] [InlineData(false)]
+    public void TalkingSmileClosesTheEyesBriefly(bool owner)
+    {
+        var expression = new PersonExpression();
+        expression.Start(PersonBeat.Greeting, null);
+        Assert.Equal(0, expression.SmilingEyes(.65f, .55f, owner));
+        expression.Advance(.48f);
+        Assert.InRange(expression.SmilingEyes(.65f, .55f, owner), .95f, 1f);
+        Assert.Equal(0, expression.SmilingEyes(.65f, 0, owner));
+        expression.Advance(1.1f);
+        Assert.Equal(0, expression.SmilingEyes(.65f, .55f, owner));
+        expression.Start(PersonBeat.Concern, null);
+        expression.Advance(.48f);
+        Assert.Equal(0, expression.SmilingEyes(.65f, .55f, owner));
+        Assert.True(expression.Sample(PersonTemperament.Warm).Concern > 0);
+    }
+
+    [Fact]
+    public void ShopperTemperamentChangesGestureAndCuriosity()
+    {
+        var expression = new PersonExpression();
+        expression.Start(PersonBeat.Greeting, null);
+        expression.Advance(.57f);
+        var quiet = expression.Sample(PersonTemperament.Reserved);
+        var lively = expression.Sample(PersonTemperament.Exuberant);
+        Assert.True(lively.Wave > quiet.Wave * 3 && lively.Smile > quiet.Smile * 3);
+        expression.Start(PersonBeat.Admire, null);
+        expression.Advance(.57f);
+        Assert.True(expression.Sample(PersonTemperament.Curious).Torso.X > expression.Sample(PersonTemperament.Exuberant).Torso.X);
+    }
+
+    [Fact]
+    public void OpenHandPointsFingersAndPalmAlongTheIntendedAxes()
+    {
+        var waving = PersonPose.OpenHand(Vector3.Up, Vector3.Back);
+        Assert.True((waving * new Vector3(0, -1, .08f).Normalized()).Dot(Vector3.Up) > .999f);
+        Assert.True((waving * PersonPose.RestPalm).Dot(Vector3.Back) > .99f);
+        var presenting = PersonPose.OpenHand(Vector3.Back, Vector3.Up);
+        Assert.True((presenting * PersonPose.RestPalm).Dot(Vector3.Up) > .99f);
+    }
+
+    [Theory]
+    [InlineData(-1f)] [InlineData(1f)]
+    public void HandsClearTheHipsAndCanStillReachInFront(float side)
+    {
+        var wrist = new Vector3(.12f * side, .93f, .045f);
+        var safe = PersonPose.KeepHandClear(wrist, side, .24f, 1);
+        Assert.True(safe.X * side >= .264f);
+        var reach = new Vector3(.09f * side, 1.06f, .37f);
+        Assert.Equal(reach, PersonPose.KeepHandClear(reach, side, .24f, 1));
     }
 
     [Fact]

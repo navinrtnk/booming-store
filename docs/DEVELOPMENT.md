@@ -5,14 +5,14 @@
 - `StoreGame.cs`: coordinates editing, rendering and the shop lifecycle.
 - `StoreData.cs`: catalog, versioned save DTOs and validation.
 - `StoreLayout.cs`: placement clearance and supported-object transforms.
-- `ShopNavigation.cs`: continuous swept clearance, cached connected regions and any-angle Theta* routes on half-metre search nodes.
+- `ShopNavigation.cs` checks swept footprints and doorway clearance, caches connected regions, and finds any-angle Theta* routes on a quarter-metre grid.
 - `StoreTrading.cs`: stock reservations, agreed prices and settled payments.
 - `StoreHistory.cs`: bounded undo/redo snapshots.
 - `StorePersistence.cs`: validated saves and recovery from the last good backup.
 - `Shopper.cs`: customer browsing, checkout and departure state machine.
 - `PersonActor.cs`: shared skinned person, route following, gestures and carrying.
-- `PersonPose.cs`: restrained idle motion and two-bone arm solving.
-- `PersonExpression.cs`: smoothly blended social gestures and warm reactions.
+- `PersonPose.cs` handles idle posture, wrist orientation and two-bone arm solving.
+- `PersonExpression.cs` blends social gestures and reactions by temperament.
 - `PersonVoice.cs`: per-character speech timing, spatial playback and mouth-envelope sampling.
 - `StoreAudio.cs`: bounded spatial effects, character voices, music and pause/ducking.
 - `GamePreferences.cs`: local fullscreen/audio preferences, separate from store saves.
@@ -28,7 +28,7 @@
 
 Use Godot 4.7.2 .NET with .NET 8 SDK. `dotnet build` treats warnings as errors. `scripts/run.ps1` discovers `GODOT_BIN`, a PATH installation, or optional portable tools under `%LOCALAPPDATA%/BoomingStore/Tools` and the existing Bartender tool directory. No engine or SDK is checked into Git.
 
-Forward+ is the visual target. `-Compatibility` offers a reduced renderer for troubleshooting; screenshots and primary visual review use Forward+. The Windows export is self-contained with .NET runtime files. Export templates matching the engine version must be installed. `VERSION`, project metadata and export metadata are currently 0.2.6.
+Forward+ is the visual target. Screenshots and primary visual review use Forward+. Use `-Compatibility` for troubleshooting. The Windows export is self-contained with .NET runtime files. Export templates matching the engine version must be installed. `VERSION`, project metadata and export metadata are currently 0.2.12.
 
 ## Source control
 
@@ -42,7 +42,7 @@ Keep retired assets in `.retired-assets/` when removing them from active use. Th
 
 All runtime models and textures are present in Assets. No download is required to play. Source manifests record upstream URLs and SHA-256 hashes. Read THIRD_PARTY_NOTICES.md before adding assets; a license allowing compiled game distribution may not permit public source redistribution.
 
-To regenerate characters, use Python 3 with NumPy, run `python scripts/fetch_customer.py`, then `python scripts/prepare_avatars.py`. Downloaded MakeHuman inputs stay in ignored `.tools/customer-source`. The adapted pipeline changes arm placement and preserves standing legs; glTF rigs retain skin weights and facial joints. Use `python scripts/prepare_avatars.py --shopkeeper-only` to rebuild only the owner. Her dress combines the credited CC0 casual top and flared skirt with plain cotton material; her long hair has three bounded tip morphs driven by walking and turning. Character meshes do not contain MakeHuman application code. `python scripts/fetch_materials.py` retrieves the four CC0 4K material sets. These tools are not runtime dependencies.
+To regenerate characters, use Python 3 with NumPy, SciPy and Pillow, run `python scripts/fetch_customer.py`, then `python scripts/prepare_avatars.py`. Downloaded MakeHuman inputs stay in ignored `.tools/customer-source`. The pipeline reads `Assets/Customer/cast-roster.json`, which also provides the game's character appearances. Keep staff IDs stable when editing the roster. Use `--models-only` to rebuild roster meshes and optionally add `--avatars=hazel,amor` to select specific looks. Use `--shopkeeper-only` to rebuild the owner and `--hair-textures` to regenerate the original strand textures. The owner has the only loose long hairstyle, with three tip morphs driven by walking and turning. `python scripts/fetch_materials.py` retrieves the four CC0 4K material sets. These tools are development dependencies.
 
 ## Verification policy
 
@@ -54,7 +54,9 @@ Character speech scheduling is separate from skeleton animation. The audio contr
 
 ## Architectural limits
 
-Navigation conservatively expands floor-object footprints on a 0.5 m grid. It supports walls and open doorways; it does not use physical collision meshes or runtime navmesh baking. Footprint rules remain axis-aligned with quarter-turn rotation. Build mode is closed-store only, with no delivery in progress, so layout edits cannot invalidate active queues or stocking targets. Renderer detail is separate from these route and placement rules. Save schema 2 stores one unit per placement and persistent shopkeeper jobs. Schema 1 migrates stacked units into wholesale cash credits. Backward-compatible optional fields preserve the newest pending owner command without restoring the removed automatic-checkout behavior. Old `AutoCheckout` fields are ignored. Current payment/shoppers remain transient: loading closes the shop. Actor routes replan when stock changes the navigation revision. Introduce explicit migrations before changing the schema.
+Navigation sweeps axis-aligned furniture and wall footprints with body clearance, including merchandise that overhangs displays at walking height. A 0.25 m grid supports the any-angle search, and the player entrance has a dedicated sidewalk approach. Rival routes use the same sweep against their own fixtures. Build mode is closed-store only when no delivery is in progress, so layout edits cannot invalidate active queues or stocking targets. Actor routes replan when stock changes the navigation revision.
+
+Schema 7 adds a validated live checkpoint to the save document. Settled financial records and unpaid carts remain separate. The checkpoint uses stable visit IDs for baskets, queue order and commands that target a shopper. On load, the game restores the layout and actors, then resolves those references before advancing the simulation. Older saves keep the state they recorded. Schema 1 migrates stacked units into wholesale cash credits. Add explicit migrations when changing the schema.
 
 ## Audio preparation
 
@@ -64,7 +66,7 @@ Navigation conservatively expands floor-object footprints on a 0.5 m grid. It su
 
 ## Staff and pickup inventory
 
-`EmployeeManager` coordinates up to three independent actors with persistent `EmployeeData` delivery claims. `CustomerMorale` counts unscaled queue seconds. `StoreTrading` removes units at reservation, keeps carts independent of replacement stock, and restores canceled units through buffered `ReturnedUnit` records. `SettledSnapshot` resolves unpaid carts in a copy, leaving the live session untouched. Role changes and dismissal require an idle employee. Returns wait for claims and person clearance; employees cannot share the owner's claim. Used goods keep their normal retail price separately and sell at wholesale cost.
+`EmployeeManager` coordinates up to three independent actors with persistent `EmployeeData` delivery claims. `CustomerMorale` counts unscaled queue seconds. `StoreTrading` removes units at reservation, keeps carts independent of replacement stock, and restores canceled units through buffered `ReturnedUnit` records. Live saves preserve the original reservation price, cost and courtesy discount for each basket. Returns wait for claims and person clearance. Used goods keep their normal retail price separately and sell at wholesale cost.
 
 Movement redirects preserve travel velocity. Work-point candidates are sorted before reachability checks, avoiding full-layout searches for every candidate. Navigation stand checks no longer allocate a predicate per probe. Main-character gait and body models are unchanged.
 
@@ -80,4 +82,4 @@ Payroll.cs is separate from the clock/traffic policy. Employee work stages use a
 
 CheckoutCoordinator projects the global arrival-ordered queue into two register lines. Paying shoppers stay locked; waiters rebalance on opening/closure. Cashier and owner assignments exclude one another. Manual closure persists across save/load. StoreTrading supports up to three line items per basket, charges agreed prices atomically once, and keeps display replacements independent.
 
-Schema 3 adds clock, payroll, attendance, reputation, register state and transaction totals. Schemas 1/2 remain readable. The production seed is empty with $10,000; regression furniture exists only in debug fixtures. Save snapshots restore unpaid units without mutating live carts. Game saves preserve open status, clock and paid deliveries. New Store/archive restoration first archive the outgoing session. Autosaves, archives and review outputs stay outside Git. See ELECTRONICS.md for current behavior; earlier sections describe the foundation's component layout.
+Schema 3 introduced the clock, payroll, attendance, reputation, register state and transaction totals. New Store and archive restoration first archive the outgoing session. Autosaves, archives and review outputs stay outside Git. See ELECTRONICS.md for the trading loop.

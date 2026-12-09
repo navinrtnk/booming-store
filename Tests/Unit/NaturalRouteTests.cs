@@ -43,10 +43,28 @@ public class NaturalRouteTests
     }
 
     [Fact]
+    public void ADisplayThatSticksOutPastItsSupportBlocksTheAisle()
+    {
+        var shelf = Fixtures.Item("tech_shelf");
+        var tv = Fixtures.Item("tv75", id: 2);
+        tv.ParentId = shelf.Id;
+        tv.Y = .85f;
+        tv.Z = .42f;
+        var nav = new ShopNavigation();
+        nav.Rebuild(Fixtures.Shop(shelf, tv));
+        var from = new Vector3(-1.5f, 0, .80f);
+        var to = new Vector3(1.5f, 0, .80f);
+        Assert.False(nav.CanStep(from, to));
+        tv.Stock = 0;
+        nav.Rebuild(Fixtures.Shop(shelf, tv));
+        Assert.True(nav.CanStep(from, to));
+    }
+
+    [Fact]
     public void ValidPositionsBesideAnObstacleDoNotHaveToSitAtGridCenters()
     {
-        var nav = new ShopNavigation(); nav.Rebuild(Fixtures.Shop(Fixtures.Item("table", x: .1f)));
-        var start = new Vector3(1.31f, 0, 0); var target = new Vector3(-3, 0, 0);
+        var nav = new ShopNavigation(); nav.Rebuild(Fixtures.Shop(Fixtures.Item("table", x: .18f)));
+        var start = new Vector3(1.45f, 0, 0); var target = new Vector3(-3, 0, 0);
         Assert.True(nav.CanStand(start)); Assert.False(nav.CanStand(ShopNavigation.Point(ShopNavigation.Cell(start))));
         var route = nav.Path(start, target); Assert.NotNull(route); AssertClear(nav, start, route);
         Assert.Equal(target, route[^1]);
@@ -65,7 +83,7 @@ public class NaturalRouteTests
             for (var t = 0f; t <= 1; t += .02f)
             {
                 var p = from.Lerp(end, t);
-                Assert.True(Math.Abs(p.X) >= 1.199f || Math.Abs(p.Z) >= .699f, "The person's footprint crossed the table.");
+                Assert.True(Math.Abs(p.X) >= 1.249f || Math.Abs(p.Z) >= .749f, "The person's footprint crossed the table.");
             }
             from = end;
         }
@@ -93,7 +111,7 @@ public class NaturalRouteTests
     {
         var nav = new ShopNavigation(); nav.Rebuild(Fixtures.Shop(Fixtures.Item("chair")));
         var from = new Vector3(-2, 0, .55f);
-        Vector3[] path = [new(-.7f, 0, .635f), new(2, 0, .65f)];
+        Vector3[] path = [new(-.76f, 0, .685f), new(2, 0, .70f)];
         Assert.False(nav.IsSegmentClear(from, path[^1])); AssertClear(nav, from, path);
         AssertClear(nav, from, ShopperMotion.RoundCorners(from, path, nav.IsSegmentClear));
     }

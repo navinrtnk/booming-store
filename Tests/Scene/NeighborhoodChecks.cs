@@ -20,6 +20,9 @@ internal static class NeighborhoodChecks
         game.Camera.Home();
         var showrooms = game.FindChildren("*", "Node3D", true, false).OfType<RivalShowroom>().ToArray();
         check(showrooms.Length == 2 && showrooms.All(shop => shop.ActiveStaff == 2), "Both rival shops should have a cashier and a sales associate.");
+        check(showrooms.All(shop => !shop.CanStep(new(2, 0, 6), new(2, 0, 4)) &&
+            !shop.CanStep(new(2, 0, 3.1f), new(4, 0, 3.1f)) &&
+            shop.CanStep(new(0, 0, 6), new(0, 0, 4))), "Rival customers should cross the doorway and avoid storefront panes and displays.");
         game.SetSpeed(4);
         for (var i = 0; i < 2300 && showrooms.Any(shop => shop.PurchasedDepartures == 0); i++) await frame();
         check(!game.Open && showrooms.All(shop => shop.ReachedShopFloor >= 2 && shop.PurchasedDepartures > 0),
@@ -30,7 +33,8 @@ internal static class NeighborhoodChecks
         var previousHour = state.WorldHours;
         state.WorldHours = 23;
         for (var i = 0; i < 1800 && showrooms.Any(shop => shop.ActiveVisitors != 0 || shop.ActiveStaff != 0); i++) await frame();
-        check(showrooms.All(shop => shop.ActiveVisitors == 0 && shop.ActiveStaff == 0), "Closed rivals should let the last shoppers finish and then clear the floor.");
+        check(showrooms.All(shop => shop.ActiveVisitors == 0 && shop.ActiveStaff == 0),
+            $"Closed rivals should let the last shoppers finish and then clear the floor. {string.Join(" | ", showrooms.Select(shop => shop.RouteStatus))}");
         check(state.Market.RecordedTrade.Values.Sum(trade => trade.Transactions) >= savedSales, "Closing erased rival receipts.");
         state.WorldHours = previousHour;
         for (var i = 0; i < 500 && showrooms.Any(shop => shop.ActiveVisitors == 0); i++) await frame();

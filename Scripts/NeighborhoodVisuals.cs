@@ -29,6 +29,12 @@ internal static class NeighborhoodVisuals
         var fascia = StoreVisuals.Mat(tech ? "202e40" : "514136");
         var trim = StoreVisuals.Mat(tech ? "7a9da9" : "c9aa80", .38f, .35f);
         const float depth = 9.5f, front = depth / 2;
+        var obstacles = new List<Rect2>
+        {
+            ShopNavigation.Footprint(new(0, 0, -front), new(width, .20f)),
+            ShopNavigation.Footprint(new(-width / 2, 0, 0), new(.19f, depth)),
+            ShopNavigation.Footprint(new(width / 2, 0, 0), new(.19f, depth))
+        };
         Box(building, "Footing", new(width + .3f, .23f, depth + .3f), new(0, -.13f, 0), fascia);
         Box(building, "DisplayFloor", new(width, .1f, depth), new(0, -.045f, 0), tech ? visuals.Noir : visuals.Floor);
         Box(building, "RearWall", new(width, 3.7f, .2f), new(0, 1.85f, -front), masonry);
@@ -42,6 +48,7 @@ internal static class NeighborhoodVisuals
         foreach (var sign in new[] { -1, 1 })
         {
             var displayX = sign * (width / 4 + .28f);
+            obstacles.Add(ShopNavigation.Footprint(new(sign * (width / 4 + .43f), 0, front), new(width / 2 - .86f, .25f)));
             Box(building, "Glass", new(width / 2 - 1.05f, 2.7f, .025f), new(displayX, 1.4f, front), visuals.Glass);
             foreach (var mullion in new[] { sign * .85f, displayX, sign * (width / 2 - .08f) })
                 Box(building, "Mullion", new(.07f, 2.76f, .09f), new(mullion, 1.38f, front + .04f), trim);
@@ -67,6 +74,9 @@ internal static class NeighborhoodVisuals
                 Box(building, "DisplayTop", new(.78f, .063f, 1.44f), new(px, .76f, pz), trim);
             }
             var item = new StoreItem { Kind = product.Id, X = px, Y = onTable ? .80f : 0, Z = pz, Color = 2 + row, Rotation = rotation };
+            var footprint = item.Footprint;
+            if (onTable) footprint = new(Math.Max(.78f, footprint.X), Math.Max(1.44f, footprint.Y));
+            obstacles.Add(ShopNavigation.Footprint(item.Position, footprint));
             var merchandise = visuals.Item(building, item);
             var approach = new Vector3(column * (i <= 1 && !tech ? 2.25f : 2.43f), 0, pz);
             displays.Add(new(product, approach, item.Position + Vector3.Up * .4f, merchandise));
@@ -75,6 +85,7 @@ internal static class NeighborhoodVisuals
         {
             var planter = new StoreItem { Kind = "plant", X = 4.8f, Z = -3.72f, Color = 2 };
             visuals.Item(building, planter);
+            obstacles.Add(ShopNavigation.Footprint(planter.Position, planter.Footprint));
         }
         foreach (var z in new[] { -2.5f, .3f, 2.8f })
         {
@@ -92,9 +103,10 @@ internal static class NeighborhoodVisuals
         }
         var register = new StoreItem { Kind = "checkout", X = .35f, Z = -3.27f, Color = tech ? 6 : 4 };
         visuals.Item(building, register, signage: false);
+        obstacles.Add(ShopNavigation.Footprint(register.Position, register.Footprint + Vector2.One * .06f));
         var hoursSign = Text(building, "Hours", "OPEN", new(.98f, 1.85f, front + .07f), .0022f, new("e7dabc"), 50);
         var showroom = new RivalShowroom();
         building.AddChild(showroom);
-        showroom.Build(game, rival, register, displays, hoursSign);
+        showroom.Build(game, rival, register, displays, hoursSign, obstacles);
     }
 }

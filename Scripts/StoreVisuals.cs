@@ -114,7 +114,11 @@ public sealed class StoreVisuals
         var n = Group(root, "Wall", new(w.X + (w.AlongX ? .5f : 0), 0, w.Z + (w.AlongX ? 0 : .5f)));
         if (!w.AlongX) n.RotationDegrees = new(0, 90, 0);
         var material = w.Color == 0 ? Plaster : Color(w.Color);
-        if (cut) { Box(n, "CutEdge", new(1, .12f, .13f), new(0, .06f, 0), material); return n; }
+        if (cut)
+        {
+            if (w.Kind != "door") Box(n, "CutEdge", new(1, .12f, .13f), new(0, .06f, 0), material);
+            return n;
+        }
         if (w.Kind == "wall")
         {
             Box(n, "Plaster", new(1, 2.8f, .13f), new(0, 1.4f, 0), material);
@@ -125,15 +129,14 @@ public sealed class StoreVisuals
         {
             Box(n, "Lintel", new(1, .36f, .16f), new(0, 2.62f, 0), material);
             foreach (var x in new[] { -.46f, .46f }) Box(n, "Frame", new(.065f, 2.45f, .19f), new(x, 1.22f, 0), Oak);
-            Box(n, "Glazing", new(.88f, w.Kind == "door" ? 2.35f : 1.65f, .025f), new(0, w.Kind == "door" ? 1.2f : 1.58f, 0), Glass);
             if (w.Kind == "window")
             {
+                Box(n, "Glazing", new(.88f, 1.65f, .025f), new(0, 1.58f, 0), Glass);
                 Box(n, "SillWall", new(1, .72f, .14f), new(0, .36f, 0), material);
                 RoundedBox(n, "Sill", new(1.04f, .06f, .24f), new(0, .74f, 0), Oak);
             }
-            else Rod(n, "DoorHandle", new(.32f, .98f, .12f), new(.32f, 1.22f, .12f), .014f, Brass);
         }
-        Box(n, "Skirting", new(1, .1f, .17f), new(0, .05f, 0), _wallBase);
+        if (w.Kind != "door") Box(n, "Skirting", new(1, .1f, .17f), new(0, .05f, 0), _wallBase);
         return n;
     }
     public Node3D Item(Node3D parent, StoreItem item, bool preview = false, bool counter = false, bool signage = true)

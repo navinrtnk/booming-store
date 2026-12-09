@@ -115,7 +115,7 @@ public class FinanceTests
     {
         var old = new StoreState { Schema = 4, Revenue = 2000m, CostOfSales = 1300m, WageExpense = 200m, WorldHours = 100 };
         var store = StoreState.Parse(old.Serialize());
-        Assert.Equal(6, store.Schema);
+        Assert.Equal(7, store.Schema);
         Assert.Equal(2000m, store.Revenue);
         Assert.Equal(1300m, store.CostOfSales);
         Assert.True(store.Finances.Imported);

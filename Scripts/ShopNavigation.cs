@@ -7,12 +7,13 @@ namespace BoomingStore;
 public sealed class ShopNavigation
 {
     public int Revision { get; private set; }
-    public const int Width = 24, Depth = 20;
-    public const float Clearance = .20f;
+    public const int Width = 48, Depth = 40;
+    public const float Clearance = .25f;
     private const int Count = Width * Depth;
     private static readonly Vector2I[] Directions = [new(-1, 0), new(1, 0), new(0, -1), new(0, 1), new(-1, -1), new(1, -1), new(-1, 1), new(1, 1)];
     private readonly List<Rect2> _obstacles = [];
     private readonly List<Rect2> _partitions = [];
+    private readonly List<Rect2> _entryObstacles = [];
     private readonly int[] _links = new int[Count], _regions = new int[Count];
     private readonly bool[] _blocked = new bool[Count];
     private Vector3? _searchFrom;
@@ -21,9 +22,9 @@ public sealed class ShopNavigation
     public Vector3 EntranceDirection { get; private set; } = Vector3.Forward;
     public Vector3 ArrivalSpot { get; private set; }
     public bool HasEntrance { get; private set; }
-    public static Vector2I Cell(Vector3 p) => new(Mathf.Clamp((int)Mathf.Floor((p.X + 6) * 2), 0, Width - 1),
-        Mathf.Clamp((int)Mathf.Floor((p.Z + 5) * 2), 0, Depth - 1));
-    public static Vector3 Point(Vector2I c) => new(c.X * .5f - 5.75f, 0, c.Y * .5f - 4.75f);
+    public static Vector2I Cell(Vector3 p) => new(Mathf.Clamp((int)Mathf.Floor((p.X + 6) * 4), 0, Width - 1),
+        Mathf.Clamp((int)Mathf.Floor((p.Z + 5) * 4), 0, Depth - 1));
+    public static Vector3 Point(Vector2I c) => new(c.X * .25f - 5.875f, 0, c.Y * .25f - 4.875f);
     private static int Index(Vector2I c) => c.Y * Width + c.X;
     private static Vector3 Point(int index) => Point(new Vector2I(index % Width, index / Width));
     private int _halfWidth = 6, _halfDepth = 5;
@@ -33,21 +34,34 @@ public sealed class ShopNavigation
     public void Rebuild(StoreState state)
     {
         _halfWidth = state.HalfWidth; _halfDepth = state.HalfDepth;
-        Revision++; _searchFrom = null; _obstacles.Clear(); _partitions.Clear(); Array.Clear(_links); Array.Fill(_regions, -1);
-        foreach (var item in state.Items.Where(i => i.Blocks))
+        Revision++; _searchFrom = null; _obstacles.Clear(); _partitions.Clear(); _entryObstacles.Clear();
+        Array.Clear(_links); Array.Fill(_regions, -1);
+        foreach (var item in state.Items.Where(i => i.Stock == 1 && BlockingFootprint(state, i)))
         {
-            var half = item.Footprint / 2 + Vector2.One * Clearance;
-            _obstacles.Add(new(new Vector2(item.X, item.Z) - half, half * 2));
+            var size = item.Footprint;
+            if (item.Kind == "checkout") size += new Vector2(.06f, .06f);
+            _obstacles.Add(Footprint(item.Position, size));
         }
         foreach (var wall in state.Walls.Where(w => w.Kind != "door"))
         {
-            var padding = Vector2.One * (Clearance + .045f);
+            var padding = Vector2.One * (Clearance + .077f);
             var segment = wall.AlongX ? Vector2.Right : Vector2.Down;
             _obstacles.Add(new(new Vector2(wall.X, wall.Z) - padding, segment + padding * 2));
             if (wall.Kind == "wall")
             {
                 var edge = Vector2.One * .045f;
                 _partitions.Add(new(new Vector2(wall.X, wall.Z) - edge, segment + edge * 2));
+            }
+        }
+        foreach (var wall in state.Walls.Where(w => w.Kind == "door"))
+        {
+            var start = new Vector2(wall.X, wall.Z);
+            var axis = wall.AlongX ? Vector2.Right : Vector2.Down;
+            var frame = wall.AlongX ? new Vector2(.065f, .19f) : new Vector2(.19f, .065f);
+            foreach (var end in new[] { .04f, .96f })
+            {
+                var center = start + axis * end;
+                _obstacles.Add(Footprint(new(center.X, 0, center.Y), frame));
             }
         }
         for (var i = 0; i < Count; i++) _blocked[i] = !CanStand(Point(i));
@@ -83,6 +97,13 @@ public sealed class ShopNavigation
         HasEntrance = entrance.Inward != Vector3.Zero;
         Entrance = HasEntrance ? entrance.Point : new(0, 0, _halfDepth - .35f);
         EntranceDirection = HasEntrance ? entrance.Inward : Vector3.Forward;
+        if (HasEntrance)
+        {
+            var threshold = Entrance - EntranceDirection * .35f;
+            var area = new Rect2(new(threshold.X - 1.75f, threshold.Z - 1.75f), new(3.5f, 3.5f));
+            foreach (var obstacle in _obstacles)
+                if (obstacle.Intersects(area)) _entryObstacles.Add(obstacle);
+        }
         ArrivalSpot = new[] { 1.25f, .85f, .45f }.Select(depth => Entrance + EntranceDirection * depth)
             .FirstOrDefault(point => IsSegmentClear(Entrance, point), Entrance);
     }
@@ -102,7 +123,30 @@ public sealed class ShopNavigation
         return ClearSegment(from, to, _obstacles);
     }
 
-    private static bool ClearSegment(Vector3 from, Vector3 to, List<Rect2> obstacles)
+    internal static Rect2 Footprint(Vector3 center, Vector2 size)
+    {
+        var half = size / 2 + Vector2.One * Clearance;
+        return new(new Vector2(center.X, center.Z) - half, half * 2);
+    }
+
+    internal static bool BlockingFootprint(StoreState state, StoreItem item)
+    {
+        if (item.Kind == "rug") return false;
+        if (item.Y < .1f) return true;
+        if (item.Y >= 1.9f || item.ParentId == 0) return false;
+        var support = state.Items.FirstOrDefault(candidate => candidate.Id == item.ParentId);
+        return support == null || !new Rect2(new Vector2(support.X, support.Z) - support.Footprint / 2, support.Footprint)
+            .Encloses(new Rect2(new Vector2(item.X, item.Z) - item.Footprint / 2, item.Footprint));
+    }
+
+    internal static bool HasRoomFor(StoreState state, StoreItem item, IEnumerable<PersonActor> people)
+    {
+        if (!BlockingFootprint(state, item)) return true;
+        var room = Footprint(item.Position, item.Footprint);
+        return !people.Any(person => room.HasPoint(new(person.Position.X, person.Position.Z)));
+    }
+
+    internal static bool ClearSegment(Vector3 from, Vector3 to, List<Rect2> obstacles)
     {
         var a = new Vector2(from.X, from.Z); var delta = new Vector2(to.X - from.X, to.Z - from.Z);
         foreach (var box in obstacles)
@@ -122,6 +166,17 @@ public sealed class ShopNavigation
         return true;
     }
     public bool CanStep(Vector3 from, Vector3 to) => IsSegmentClear(from, to);
+    internal bool CanCrossEntrance(Vector3 from, Vector3 to)
+    {
+        if (!HasEntrance || !from.IsFinite() || !to.IsFinite()) return false;
+        if (InLot(from) && InLot(to)) return ClearSegment(from, to, _obstacles);
+        var threshold = Entrance - EntranceDirection * .35f;
+        static bool InLane(Vector3 offset, Vector3 inward) =>
+            Math.Abs(offset.Dot(Vector3.Up.Cross(inward))) < .5f - Clearance &&
+            offset.Dot(inward) is > -1.15f and < 1.75f;
+        return InLane(from - threshold, EntranceDirection) && InLane(to - threshold, EntranceDirection) &&
+            ClearSegment(from, to, _entryObstacles);
+    }
     private IEnumerable<int> Neighbors(int index)
     {
         var cell = new Vector2I(index % Width, index / Width);
@@ -130,8 +185,8 @@ public sealed class ShopNavigation
     private IEnumerable<int> Connections(Vector3 point)
     {
         var cell = Cell(point);
-        for (var z = Math.Max(0, cell.Y - 2); z <= Math.Min(Depth - 1, cell.Y + 2); z++)
-            for (var x = Math.Max(0, cell.X - 2); x <= Math.Min(Width - 1, cell.X + 2); x++)
+        for (var z = Math.Max(0, cell.Y - 4); z <= Math.Min(Depth - 1, cell.Y + 4); z++)
+            for (var x = Math.Max(0, cell.X - 4); x <= Math.Min(Width - 1, cell.X + 4); x++)
             {
                 var i = z * Width + x;
                 if (!_blocked[i] && IsSegmentClear(point, Point(i))) yield return i;
@@ -147,28 +202,29 @@ public sealed class ShopNavigation
     }
 
     /// <summary>Theta* uses visible ancestors and Euclidean costs, then removes redundant turns.</summary>
-    public List<Vector3>? Path(Vector3 from, Vector3 to)
+    public List<Vector3>? Path(Vector3 from, Vector3 to, Func<Vector3, Vector3, bool>? clearPeople = null)
     {
+        bool Clear(Vector3 a, Vector3 b) => IsSegmentClear(a, b) && (clearPeople?.Invoke(a, b) ?? true);
         if (!CanStand(from) || !CanStand(to)) return null;
-        if (IsSegmentClear(from, to)) return from.DistanceTo(to) < .001f ? [] : [to];
+        if (Clear(from, to)) return from.DistanceTo(to) < .001f ? [] : [to];
         if (!CanReach(from, to)) return null;
         var costs = Enumerable.Repeat(float.PositiveInfinity, Count).ToArray();
         var parents = Enumerable.Repeat(-1, Count).ToArray(); var closed = new bool[Count];
         var open = new PriorityQueue<int, float>();
         foreach (var seed in Connections(from))
-        { costs[seed] = from.DistanceTo(Point(seed)); open.Enqueue(seed, costs[seed] + Point(seed).DistanceTo(to)); }
+        { if (clearPeople?.Invoke(from, Point(seed)) == false) continue; costs[seed] = from.DistanceTo(Point(seed)); open.Enqueue(seed, costs[seed] + Point(seed).DistanceTo(to)); }
         var best = float.PositiveInfinity; var end = -1;
         while (open.TryDequeue(out var current, out var priority))
         {
             if (priority >= best) break;
             if (closed[current]) continue; closed[current] = true;
             var p = Point(current);
-            if (IsSegmentClear(p, to)) { best = costs[current] + p.DistanceTo(to); end = current; }
+            if (Clear(p, to)) { best = costs[current] + p.DistanceTo(to); end = current; }
             foreach (var next in Neighbors(current))
             {
-                if (closed[next]) continue;
+                if (closed[next] || clearPeople?.Invoke(p, Point(next)) == false) continue;
                 var ancestor = parents[current]; var origin = ancestor < 0 ? from : Point(ancestor);
-                var nextPoint = Point(next); var visible = IsSegmentClear(origin, nextPoint);
+                var nextPoint = Point(next); var visible = Clear(origin, nextPoint);
                 var parent = visible ? ancestor : current;
                 var cost = visible ? (ancestor < 0 ? 0 : costs[ancestor]) + origin.DistanceTo(nextPoint) : costs[current] + p.DistanceTo(nextPoint);
                 if (cost >= costs[next]) continue;
@@ -183,7 +239,7 @@ public sealed class ShopNavigation
         while (index < route.Count)
         {
             var farthest = route.Count - 1;
-            while (farthest > index && !IsSegmentClear(anchor, route[farthest])) farthest--;
+            while (farthest > index && !Clear(anchor, route[farthest])) farthest--;
             anchor = route[farthest]; result.Add(anchor); index = farthest + 1;
         }
         return result;

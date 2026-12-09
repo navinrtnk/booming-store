@@ -7,6 +7,14 @@ namespace BoomingStore.Tests;
 public class ShopperMotionTests
 {
     [Fact]
+    public void PedestrianClearanceChecksTheEntireStepAndLetsOverlappingPeopleSeparate()
+    {
+        Assert.False(ShopperMotion.HasBodyClearance(new(-1, 0, 0), new(1, 0, 0), Vector3.Zero, .37f));
+        Assert.True(ShopperMotion.HasBodyClearance(new(-1, 0, .40f), new(1, 0, .40f), Vector3.Zero, .37f));
+        Assert.False(ShopperMotion.HasBodyClearance(new(.23f, 0, 0), new(.10f, 0, 0), Vector3.Zero, .37f));
+        Assert.True(ShopperMotion.HasBodyClearance(new(.23f, 0, 0), new(.30f, 0, 0), Vector3.Zero, .37f));
+    }
+    [Fact]
     public void PeopleHaveVariedPacesAndTheOwnerKeepsTheFastestWalk()
     {
         var speeds = Enumerable.Range(0, 101).Select(profile => ShopperMotion.CruiseSpeed(profile, false)).ToArray();
@@ -28,19 +36,22 @@ public class ShopperMotionTests
     {
         var distance = right ? ShopperMotion.StrideLength / 2 : 0;
         Assert.True(ShopperMotion.Foot(distance, right).Forward > 0);
-        Assert.True(ShopperMotion.ArmAngle(distance, right, false, 1) > 0, "The arm beside the leading leg should swing back.");
-        Assert.True(ShopperMotion.ArmAngle(distance, !right, false, 1) < 0);
+        var phase = right ? Mathf.Pi : 0;
+        Assert.True(ShopperMotion.ArmSwing(phase, right, false, 1).Z < 0, "The arm beside the leading leg should swing back.");
+        Assert.True(ShopperMotion.ArmSwing(phase, !right, false, 1).Z > 0);
     }
     [Fact]
     public void ArmSwingStaysRelaxedAndTheBagArmIsQuieter()
     {
         for (var n = 0; n < 200; n++)
         {
-            var distance = n / 200f * ShopperMotion.StrideLength;
-            Assert.InRange(Math.Abs(ShopperMotion.ArmAngle(distance, true, false, 1)), 0, .101f);
-            Assert.InRange(Math.Abs(ShopperMotion.ArmAngle(distance, false, true, 1)), 0, .046f);
-            Assert.Equal(0, ShopperMotion.ArmAngle(distance, false, true, 0));
+            var phase = n / 200f * Mathf.Tau;
+            Assert.InRange(Math.Abs(ShopperMotion.ArmSwing(phase, true, false, 1).Z), 0, .146f);
+            Assert.InRange(Math.Abs(ShopperMotion.ArmSwing(phase, false, true, 1).Z), 0, .046f);
+            Assert.Equal(Vector3.Zero, ShopperMotion.ArmSwing(phase, false, true, 0));
         }
+        Assert.True(ShopperMotion.ArmSwing(0, true, false, 1).X < -.02f);
+        Assert.True(ShopperMotion.ArmSwing(Mathf.Pi, false, false, 1).X > .02f);
     }
     [Theory]
     [InlineData(false)] [InlineData(true)]
@@ -106,7 +117,7 @@ public class ShopperMotionTests
         for (var n = 0; n < 100; n++)
         {
             var offset = ShopperMotion.BodyOffset(n / 100f, 1);
-            Assert.InRange(offset.Y, -.051f, -.009f); Assert.InRange(Math.Abs(offset.X), 0, .0051f);
+            Assert.InRange(offset.Y, -.082f, -.009f); Assert.InRange(Math.Abs(offset.X), 0, .0181f);
         }
     }
     [Fact]
@@ -117,7 +128,7 @@ public class ShopperMotionTests
         var rounded = ShopperMotion.RoundCorners(start, path);
         Assert.Equal(path[^1], rounded[^1]);
         Assert.Contains(rounded, p => p.X > .13f && p.X < .25f && p.Z > -.75f && p.Z < -.63f);
-        Assert.All(rounded.Where(p => p.X > .13f && p.Z < -.5f), p => Assert.Equal(ShopNavigation.Cell(path[1]), ShopNavigation.Cell(p)));
+        Assert.All(rounded.Where(p => p.X > .13f && p.Z < -.5f), p => Assert.InRange(p.DistanceTo(path[1]), 0, .161f));
     }
     [Theory]
     [InlineData(0f)] [InlineData(1f)]
@@ -146,7 +157,7 @@ public class ShopperMotionTests
     {
         var state = Fixtures.Shop(); state.Walls.Add(new() { X = 0, Z = 0, AlongX = true });
         var navigation = new ShopNavigation(); navigation.Rebuild(state);
-        Assert.False(navigation.CanStep(new(.25f, 0, -.3f), new(.25f, 0, .3f)));
-        Assert.True(navigation.CanStep(new(.25f, 0, -.3f), new(.4f, 0, -.3f)));
+        Assert.False(navigation.CanStep(new(.25f, 0, -.37f), new(.25f, 0, .37f)));
+        Assert.True(navigation.CanStep(new(.25f, 0, -.37f), new(.4f, 0, -.37f)));
     }
 }

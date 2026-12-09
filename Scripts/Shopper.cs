@@ -22,6 +22,7 @@ public partial class Shopper : PersonActor
     private bool _staffResponding;
     private Concern _lastDeclined;
     public int RegisterId { get; set; }
+    internal ulong VisitId { get; private set; }
     public float BrowseDuration { get; private set; }
     public StoreItem? Choice { get; private set; }
     public CustomerMorale Morale { get; } = new();
@@ -44,26 +45,59 @@ public partial class Shopper : PersonActor
     internal bool CanStartOwnerInteraction => !Finished && State is not (Activity.Paying or Activity.Leaving or Activity.Exiting or Activity.Arriving);
     private bool _inConversation;
     internal bool InOwnerConversation => _inConversation;
+    internal bool ReceivingSalesHelp => _staffResponding;
+    internal bool AvailableForSocial => CanStartOwnerInteraction && !_inConversation && !_staffResponding && !IsYielding;
+    internal bool BrowsingWithOthers => AvailableForSocial && !IsWalking && State is Activity.Browsing or Activity.LookingAround;
+    internal float SocialCooldown { get; set; }
     public bool OpenToHelp => !_inConversation && _conversations < 2 && _conversationGrace <= 0 &&
         State is Activity.Browsing or Activity.Hesitating or Activity.WaitingForStock or Activity.Queueing;
     public bool WaitingForService => State is Activity.WaitingForStock or Activity.Queueing;
     private readonly HashSet<int> _picked = [];
     private string SayText { set => Say(value); }
+    private void BuildActor(StoreGame game, int profile, int? appearance)
+    {
+        base.Build(game, profile, appearance: appearance);
+        _moraleLabel = FloatingLabel.Create(this, game.FloatingLabels, game.Camera, "Morale", "Happy", new(0, EyeFocus.Y - GlobalPosition.Y + .82f, 0), 13);
+    }
     public void Build(StoreGame game, int profile)
     {
-        base.Build(game, profile);
-        _moraleLabel = FloatingLabel.Create(this, game.FloatingLabels, game.Camera, "Morale", "Happy", new(0, 2.42f, 0), 13);
-        var basketRoll = GD.Randf(); _basketGoal = basketRoll < .02f ? 3 : basketRoll < .14f ? 2 : 1;
-        _browseGoal = 1 + (int)(GD.Randf() * 3);
+        VisitId = game.AllocateShopperId();
+        BuildActor(game, profile, null);
+        var basketRoll = _game.NextShoppingRoll(); _basketGoal = basketRoll < .02f ? 3 : basketRoll < .14f ? 2 : 1;
+        _browseGoal = 1 + (int)(_game.NextShoppingRoll() * 3);
         State = Activity.Arriving; _timer = Between(3, 5);
         Rotation = new(0, Mathf.Atan2(game.Navigation.EntranceDirection.X, game.Navigation.EntranceDirection.Z), 0);
         PlaceAt(game.Navigation.Entrance - game.Navigation.EntranceDirection * 1.15f);
         WalkCourse(game.Navigation.Entrance, game.Navigation.ArrivalSpot);
     }
+    internal ShopperSave Capture(CartSave cart) => new(VisitId, CaptureActor(), State, CurrentConcern, _lastDeclined, RegisterId,
+        Choice?.Id ?? 0, Morale.WaitSeconds, _timer, _paymentDuration, BrowseDuration, _decisionRoll, _browseGoal, _basketGoal,
+        _nextQueueRoute, _stockCheck, _conversationGrace, _viewRetry, _conversations, _pitchLevel, [.. _viewed], [.. _declinedModels],
+        _wantedModel, _pitchedModel, _offeredModel, _ownerChat, _ownerOffer, _inConversation, _staffResponding, SocialCooldown, [.. _picked], cart, Finished);
+
+    internal void Restore(StoreGame game, ShopperSave saved, IReadOnlyDictionary<int, StoreItem> items)
+    {
+        VisitId = saved.Id;
+        BuildActor(game, saved.Actor.Profile, saved.Actor.Appearance);
+        State = saved.Activity; CurrentConcern = saved.Concern; _lastDeclined = saved.LastDeclined; RegisterId = saved.Register;
+        Choice = items.GetValueOrDefault(saved.Choice); Morale.Restore(saved.Wait);
+        _timer = saved.Timer; _paymentDuration = saved.PaymentDuration; BrowseDuration = saved.BrowseDuration;
+        _decisionRoll = saved.DecisionRoll; _browseGoal = saved.BrowseGoal; _basketGoal = saved.BasketGoal;
+        _nextQueueRoute = saved.QueueRoute; _stockCheck = saved.StockCheck; _conversationGrace = saved.ConversationGrace; _viewRetry = saved.ViewRetry;
+        _conversations = saved.Conversations; _pitchLevel = saved.PitchLevel;
+        _viewed.UnionWith(saved.Viewed); _declinedModels.UnionWith(saved.Declined); _picked.UnionWith(saved.Picked);
+        _wantedModel = saved.Wanted; _pitchedModel = saved.Pitched; _offeredModel = saved.Offered;
+        _ownerChat = saved.OwnerChat; _ownerOffer = saved.OwnerOffer; _inConversation = saved.InConversation; _staffResponding = saved.StaffResponding;
+        SocialCooldown = saved.SocialCooldown; HasBasket = saved.Cart.Lines.Length > 0; Finished = saved.Finished;
+        RestoreActor(saved.Actor);
+        if (CurrentConcern != Concern.None) SetThoughtColor(new("ffe394"));
+        UpdateMoraleLabel(Morale.Mood);
+    }
     public override void _Process(double delta)
     {
         var dt = Mathf.Min((float)delta, .1f) * _game.Speed;
         if (Finished || dt == 0) return;
+        SocialCooldown = Math.Max(0, SocialCooldown - (float)delta);
         var waiting = WaitingForService;
         var calmTime = Math.Min(delta, Math.Max(0, _conversationGrace));
         _conversationGrace = Math.Max(0, _conversationGrace - (float)calmTime);
@@ -100,7 +134,7 @@ public partial class Shopper : PersonActor
         if (!_inConversation && _stockCheck <= 0 && (State == Activity.WaitingForStock ||
             (State is Activity.Walking or Activity.Browsing or Activity.Hesitating && Choice?.Stock == 0)))
             SeekWantedModel();
-        if (!IsWalking && !_inConversation)
+        if (!IsWalking && !IsYielding && !_inConversation)
             switch (State)
             {
                 case Activity.Arriving: if (_timer <= 0) BrowseNext(); break;
@@ -172,7 +206,7 @@ public partial class Shopper : PersonActor
         _lastMeter = meter;
         _lastMood = mood;
     }
-    private static float Between(float minimum, float maximum) => Mathf.Lerp(minimum, maximum, GD.Randf());
+    private float Between(float minimum, float maximum) => Mathf.Lerp(minimum, maximum, _game.NextShoppingRoll());
     private static Vector3 ProductFocus(StoreItem item) =>
         item.Position + Vector3.Up * (item.Product.Electronics ? item.Product.Height * .61f : item.Kind is "sofa" or "loveseat" ? .58f : .22f);
     private IEnumerable<StoreItem> Products => _game.State.Items.Where(i => i.ForSale && !_picked.Contains(i.Id));
@@ -186,7 +220,7 @@ public partial class Shopper : PersonActor
         if (_wantedModel != null) { SeekWantedModel(); return; }
         var models = Products.Where(item => !_viewed.Contains(item.Kind) && !_declinedModels.Contains(item.Kind))
             .GroupBy(item => item.Kind)
-            .OrderBy(group => group.Any(item => item.Stock > 0) ? GD.Randf() : .32f + GD.Randf())
+            .OrderBy(group => group.Any(item => item.Stock > 0) ? _game.NextShoppingRoll() : .32f + _game.NextShoppingRoll())
             .Select(group => group.Key).ToArray();
         foreach (var model in models)
         {
@@ -334,7 +368,7 @@ public partial class Shopper : PersonActor
             LookAround();
             return;
         }
-        _decisionRoll = GD.Randf();
+        _decisionRoll = _game.NextShoppingRoll();
         if (WantsToBuy(item)) { Buy(item); return; }
         var comparedPrice = ComparisonPrice(item) ?? item.Product.Price;
         SetConcern(PriceFor(item) > comparedPrice ? Concern.Price : Concern.Undecided);
@@ -424,6 +458,8 @@ public partial class Shopper : PersonActor
     {
         if (CurrentConcern == concern) return;
         CurrentConcern = concern;
+        if (concern is Concern.Price or Concern.StockWait or Concern.CheckoutWait)
+            React(PersonBeat.Concern, Choice == null ? null : ProductFocus(Choice));
         SayText = ConcernLabel;
         SetThoughtColor(new Color("ffe394"));
     }
@@ -437,7 +473,7 @@ public partial class Shopper : PersonActor
         if (State == Activity.Queueing) SayText = "Ready to pay";
     }
 
-    public void RedirectQueue() { if (State == Activity.Queueing && !_inConversation) LookForLine(); }
+    public void RedirectQueue() { if (State == Activity.Queueing && !_inConversation && !IsYielding) LookForLine(); }
     private void LookForLine() => LookForLine(_game.QueueSpot(this));
     private void LookForLine(Vector3 spot)
     {

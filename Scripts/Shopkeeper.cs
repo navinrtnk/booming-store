@@ -26,12 +26,14 @@ public partial class Shopkeeper : Node
     private string _status = "Ready · click floor to walk";
     private bool ActivePayment => _work == Work.Serving && IsAtRegister && _game.Registers.Head(OperatingRegisterId)?.State == Shopper.Activity.Paying;
     private bool ActiveTask => _work == Work.Chatting || ActivePayment || _orders.Carrying || _orders.Busy && _work != Work.Idle;
+    internal bool HoldsServicePosition => _work is Work.Chatting or Work.Serving or Work.Collecting or Work.Placing;
     public bool CanServe(Shopper shopper) => _work == Work.Serving && !_orders.Busy && !_manualWalk && IsAtRegister &&
         _game.Registers.Head(OperatingRegisterId) == shopper && shopper.RegisterId == OperatingRegisterId && Register != null && (Register.CheckoutOpen || shopper.State == Shopper.Activity.Paying) && (Next == null || shopper.State == Shopper.Activity.Paying);
 
     public void Build(StoreGame game)
     {
         _game = game; Actor = new PersonActor { Name = "Shopkeeper" }; AddChild(Actor); Actor.Build(game, 1, shopkeeper: true);
+        Actor.RoutePriority = 2;
         Actor.Say("YOU"); BindState();
     }
     public void BindState()
@@ -56,6 +58,19 @@ public partial class Shopkeeper : Node
         SyncPosition(); _game.Hud?.RefreshInspector();
     }
     public void SyncPosition() { _game.State.KeeperX = Actor.Position.X; _game.State.KeeperZ = Actor.Position.Z; }
+    internal OwnerSave Capture() => new(Actor.CaptureActor(), (int)_work, _timer, _keyRepeat, _retryCheckout,
+        _manualWalk, _checkoutRequested, _customer is { } customer && GodotObject.IsInstanceValid(customer) && !customer.Finished ?
+            customer.VisitId : 0, _offerDiscount, _conversationWait, _status);
+    internal static bool ValidStage(int stage) => Enum.IsDefined((Work)stage);
+    internal void Restore(OwnerSave saved, IReadOnlyDictionary<ulong, Shopper> shoppers)
+    {
+        _work = (Work)saved.Stage; _timer = saved.Timer; _keyRepeat = saved.KeyRepeat; _retryCheckout = saved.RetryCheckout;
+        _manualWalk = saved.ManualWalk; _checkoutRequested = saved.CheckoutRequested;
+        _customer = shoppers.GetValueOrDefault(saved.Customer); _offerDiscount = saved.OfferDiscount;
+        _conversationWait = saved.ConversationWait; _status = saved.Status;
+        Actor.SetCargo(_orders.Carrying ? _orders.Target?.Product.Name : null);
+        Actor.RestoreActor(saved.Actor);
+    }
     public void Welcome(Shopper shopper)
     {
         shopper.React(PersonBeat.Greeting, Actor.Position + Vector3.Up * 1.4f, VoiceLine.Greeting);
@@ -94,7 +109,7 @@ public partial class Shopkeeper : Node
     public bool ApproachCustomer(Shopper shopper, bool discount)
     {
         if (!_game.Shoppers.Contains(shopper) || (discount ? !shopper.CanReceiveOffer : !shopper.CanChatWithOwner)) return false;
-        return Submit(new(discount ? KeeperCommandKind.OfferDiscount : KeeperCommandKind.Chat, ShopperId: shopper.GetInstanceId()));
+        return Submit(new(discount ? KeeperCommandKind.OfferDiscount : KeeperCommandKind.Chat, ShopperId: shopper.VisitId));
     }
     public void Cancel() => Submit(new(KeeperCommandKind.Stop));
     private bool Submit(KeeperCommand command)
@@ -132,7 +147,7 @@ public partial class Shopkeeper : Node
                 _checkoutRequested = true; _work = Work.ToRegister; _status = "Returning to checkout"; return true;
             case KeeperCommandKind.Chat:
             case KeeperCommandKind.OfferDiscount:
-                _customer = _game.Shoppers.FirstOrDefault(shopper => shopper.GetInstanceId() == command.ShopperId);
+                _customer = _game.Shoppers.FirstOrDefault(shopper => shopper.VisitId == command.ShopperId);
                 _offerDiscount = command.Kind == KeeperCommandKind.OfferDiscount;
                 _conversationWait = 14;
                 _timer = 0;
@@ -200,7 +215,7 @@ public partial class Shopkeeper : Node
                 _timer -= dt;
                 TradeGestures.Placement(Actor, item, TradeGestures.PlacementTime - _timer, dt);
                 if (_timer > 0) break;
-                if (item.ParentId == 0 && item.Kind != "rug" && _game.People.Any(s => InsideFootprint(s.Position, item)))
+                if (!ShopNavigation.HasRoomFor(_game.State, item, _game.People))
                 { _timer = .2f; _status = "Waiting for the aisle to clear"; break; }
                 var delivered = _orders.Deliver();
                 if (delivered == null) { Fail("This display spot is no longer available."); break; }
@@ -304,8 +319,6 @@ public partial class Shopkeeper : Node
         _game.Notify(message, "Any undelivered replacement has been refunded."); _game.Hud?.RefreshInspector();
         StartNextCommand();
     }
-    private static bool InsideFootprint(Vector3 point, StoreItem item)
-    { var h = item.Footprint / 2 + Vector2.One * .18f; return Mathf.Abs(point.X - item.X) < h.X && Mathf.Abs(point.Z - item.Z) < h.Y; }
     public void MoveFromKey(Key key)
     {
         var direction = key switch { Key.I => Vector3.Forward, Key.K => Vector3.Back, Key.J => Vector3.Left, Key.L => Vector3.Right, _ => Vector3.Zero };

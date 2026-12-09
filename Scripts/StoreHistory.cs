@@ -10,6 +10,22 @@ public sealed class StoreHistory(int capacity = 80)
     public bool CanRedo => _redo.Count > 0;
     public bool CanUndoWithCash(StoreState current) => CanRestore(_undo, current);
     public bool CanRedoWithCash(StoreState current) => CanRestore(_redo, current);
+    internal EditHistorySave? Capture() => CanUndo || CanRedo ? new(
+        _undo.Select(entry => entry.Json).ToArray(), _redo.Select(entry => entry.Json).ToArray()) : null;
+    internal void Restore(EditHistorySave saved)
+    {
+        static void RestoreList(LinkedList<EditSnapshot> list, string[] entries)
+        {
+            foreach (var json in entries)
+            {
+                var state = StoreState.Parse(json);
+                list.AddLast(new EditSnapshot(json, state.Cash, state.WageExpense - state.WagesPayable + state.RentTotalPaid));
+            }
+        }
+        Clear();
+        RestoreList(_undo, saved.Undo);
+        RestoreList(_redo, saved.Redo);
+    }
 
     private static bool CanRestore(LinkedList<EditSnapshot> entries, StoreState current) =>
         entries.Last is { Value: var snapshot } && snapshot.Cash >= PaidSince(snapshot, current);

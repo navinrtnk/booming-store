@@ -85,10 +85,9 @@ public partial class StoreAudio : Node
     }
     private int SpeakingCount(int limit)
     {
-        var count = _game.Keeper?.Actor.IsSpeaking == true ? 1 : 0;
-        foreach (var employee in _game.Staff?.Actors ?? []) if (employee.IsSpeaking && ++count >= limit) return count;
-        foreach (var shopper in _game.Shoppers)
-            if (shopper.IsSpeaking && ++count >= limit) break;
+        var count = 0;
+        foreach (var actor in _game.SpeakingPeople)
+            if (actor.IsSpeaking && ++count >= limit) break;
         return count;
     }
     public VoiceEnvelope? Speak(AudioStreamPlayer3D player, VoiceLine line, bool feminine, float pitch)
@@ -98,11 +97,19 @@ public partial class StoreAudio : Node
         player.Stream = Stream(name); player.PitchScale = pitch; player.Play(); SpokenLines++;
         return _envelopes[name];
     }
+    internal VoiceEnvelope? RestoreVoice(AudioStreamPlayer3D player, string name, float pitch, float seconds)
+    {
+        if (!_envelopes.TryGetValue(name, out var envelope) || seconds >= envelope.Seconds) return null;
+        player.Stream = Stream(name);
+        player.PitchScale = pitch;
+        player.Play(seconds);
+        return envelope;
+    }
     public void SetPaused(bool paused)
     {
         _paused = paused; _music.StreamPaused = paused;
         foreach (var player in _effects) player.StreamPaused = paused;
-        foreach (var actor in _game.People) actor.PauseVoice(paused);
+        foreach (var actor in _game.SpeakingPeople) actor.PauseVoice(paused);
     }
     public void ApplyPreferences()
     {

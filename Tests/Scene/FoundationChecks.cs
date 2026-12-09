@@ -97,7 +97,8 @@ public static class FoundationChecks
             foreach (var child in game.State.Items.Where(i => i.ParentId == table.Id))
                 Check(child.Position.DistanceTo((children[child.Id] - table.Position).Rotated(Vector3.Up, Mathf.Pi / 2) + table.Position) < .0001f,
                     "Display contents did not move with the table.");
-            game.Undo(); game.Save(false);
+            game.Undo();
+            Check(game.Save(false), $"Controller could not save the store. {game.StatusDetail}");
             Check(File.Exists(game.SavePath), "Controller did not save to its isolated test path.");
             game.Select(game.State.Items.Single(i => i.Id == id)); game.ChangePrice(25); game.TryLoad(false);
             Check(game.State.Items.Single(i => i.Id == id).Price == 38 && game.Editing, "Controller load did not restore the saved store.");
@@ -339,6 +340,10 @@ public static class FoundationChecks
             morale.Advance(46, true); Check(morale.Mood == CustomerMood.Disappointed, "Long queue did not disappoint.");
             GD.Print("FOUNDATION_CHECKS complete");
             await ElectronicsChecks.Run(game, Check);
+            await CharacterChecks.Run(game, Check, Frame);
+            await LiveResumeChecks.Run(game, Check);
+            await ArmMotionChecks.Run(game, Check);
+            await PedestrianChecks.Run(game, Check, Frame);
             GD.Print($"SCENE_CHECKS passed={passed} sales={game.State.Sales} revenue={game.State.Revenue}");
             await game.QuitCleanly();
         }

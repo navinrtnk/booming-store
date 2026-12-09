@@ -6,7 +6,7 @@ namespace BoomingStore;
 /// <summary>Distance-driven walking: grounded stance, low swing clearance, and forward-bending knees.</summary>
 public static class ShopperMotion
 {
-    public const float StrideLength = .88f;
+    public const float StrideLength = 1.04f;
     public const float StanceFraction = .62f;
     public const float FootClearance = .045f;
     public readonly record struct FootPose(float Forward, float Lift, float Pitch);
@@ -23,6 +23,19 @@ public static class ShopperMotion
         gameSpeed > 0 ? seconds * (gameSpeed < 1 ? Mathf.Lerp(.64f, 1, gameSpeed) : gameSpeed) : 0;
 
     public static float CadenceScale(int profile) => .94f + ((uint)profile * 37 % 101) * .0014f;
+
+    public static bool HasBodyClearance(Vector3 from, Vector3 to, Vector3 center, float spacing)
+    {
+        var offset = new Vector2(from.X - center.X, from.Z - center.Z);
+        var step = new Vector2(to.X - from.X, to.Z - from.Z);
+        var length = step.LengthSquared();
+        if (length < .00000001f) return true;
+        var minimum = spacing * spacing;
+        // If two actors start overlapped, allow movement that separates them without crossing centers.
+        if (offset.LengthSquared() < minimum) return offset.Dot(step) >= 0;
+        var nearest = Mathf.Clamp(-offset.Dot(step) / length, 0, 1);
+        return (offset + step * nearest).LengthSquared() >= minimum;
+    }
 
     public static float LegScale(Vector3 hip, Vector3 ankle) => (hip.Y - ankle.Y) / .861f;
     public static FootPose Foot(float distance, bool right, float scale = 1, float cadenceScale = 1)
@@ -53,13 +66,18 @@ public static class ShopperMotion
             var reachableHeight = foot.Lift - .861f + Mathf.Sqrt(Mathf.Max(0, .864f * .864f - forward * forward - .0001f));
             height = Mathf.Min(height, reachableHeight);
         }
-        return new Vector3(Mathf.Sin(phase) * .005f * weight,
+        return new Vector3(Mathf.Sin(phase) * .018f * weight,
             height * weight, 0) * scale;
     }
 
-    public static float ArmAngle(float distance, bool right, bool carrying, float weight, float scale = 1) =>
-        Mathf.Cos(distance / (StrideLength * scale) * Mathf.Tau) * weight * (right ? -1 : 1) *
-        (carrying && !right ? .045f : .10f);
+    public static Vector3 ArmSwing(float phase, bool right, bool holdingBag, float energy)
+    {
+        var side = right ? -1 : 1;
+        var cycle = Mathf.Cos(phase) * side;
+        var forward = Mathf.Max(0, -cycle);
+        return new Vector3(side * (.013f * Mathf.Sin(phase * 2 - .60f) + .033f * forward), .035f * forward,
+            -cycle * (holdingBag ? .045f : .145f)) * energy;
+    }
 
     public static LegPose SolveLeg(Vector3 hip, Vector3 knee, Vector3 ankle, Vector3 target, float footPitch)
     {

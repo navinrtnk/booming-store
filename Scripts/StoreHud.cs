@@ -170,6 +170,11 @@ public partial class StoreHud : CanvasLayer
         return button;
     }
     public bool Compact { get; private set; }
+    internal void RestoreChrome(bool compact)
+    {
+        Compact = compact;
+        UpdatePanels(false);
+    }
     public void ToggleChrome()
     {
         Compact = !Compact; _game.CancelTool(); UpdatePanels();
@@ -223,7 +228,7 @@ public partial class StoreHud : CanvasLayer
     {
         var popup = new AcceptDialog { Title = "Your store", OkButtonText = "Done" }; _root.AddChild(popup);
         var box = new VBoxContainer(); box.AddThemeConstantOverride("separation", 10); popup.AddChild(box);
-        var note = Wrap("Save includes the clock, payroll, employee shifts, prices, market history, shelves and stock. Unpaid basket items return to stock on load. Autosave runs each active real minute and at closing."); note.AddThemeColorOverride("font_color", Paper); box.AddChild(note);
+        var note = Wrap("Continue returns to your saved shop with its shoppers, baskets, checkout lines, staff tasks, and clock. The game saves every active minute and when you quit normally."); note.AddThemeColorOverride("font_color", Paper); box.AddChild(note);
         var morning = Button("Skip to 7 AM · N", () => { if (_game.SkipToMorning()) popup.QueueFree(); });
         UpdateMorningButton(morning);
         box.AddChild(morning);
@@ -234,7 +239,7 @@ public partial class StoreHud : CanvasLayer
             var dialog = new ConfirmationDialog { Title = title, DialogText = text, OkButtonText = "Continue" }; _root.AddChild(dialog);
             dialog.Confirmed += () => { action(); dialog.QueueFree(); popup.QueueFree(); }; dialog.Canceled += () => dialog.QueueFree(); dialog.PopupCentered(new(470, 180));
         }
-        box.AddChild(Button("Load game · F9", () => Confirm("Load saved game?", "Replace this session with your last save? Unpaid baskets return to stock.", () => _game.TryLoad())));
+        box.AddChild(Button("Load game · F9", () => Confirm("Load saved game?", "Replace this session with your last saved shop?", () => _game.TryLoad())));
         box.AddChild(Button("New neighborhood shop · $5,000", () => Confirm("Start a new store?", "Start with one display table, no stock or employees, and $5,000? This store will be archived first.", _game.NewStore)));
         if (_game.State.Market != null) box.AddChild(Button("View neighborhood", () => { _game.Camera.ShowNeighborhood(); popup.QueueFree(); }));
         box.AddChild(Button("Restore archived store", () =>

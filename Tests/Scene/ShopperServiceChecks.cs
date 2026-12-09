@@ -53,6 +53,9 @@ internal static class ShopperServiceChecks
         await Until(() => second.Choice == duplicate && Browsing(second));
         check(second.Choice == duplicate && second.Position.DistanceTo(first.Position) >= .52f && second.Position.Z > duplicate.Z,
             "The shopper did not share the front of the matching in-stock TV.");
+        var exchangeStarted = first.SocialCooldown > 0 && second.SocialCooldown > 0 || game.TalkAmongShoppers();
+        check(exchangeStarted && first.SocialCooldown > 0 && second.SocialCooldown > 0,
+            "Two shoppers looking at the same TV should exchange a brief reaction.");
 
         duplicate.Stock = 0;
         game.StockChanged(duplicate);
@@ -64,7 +67,8 @@ internal static class ShopperServiceChecks
         check(game.Staff.Hire(EmployeeRole.Sales) && game.Staff.TrainSales(0) && game.Staff.Summon(0) &&
             shop.Cash == before - SalesTraining.LevelCost * 2, "Sales training or shift setup charged the wrong amount.");
         await Until(() => second.Morale.Mood == CustomerMood.Happy);
-        check(second.Morale.Mood == CustomerMood.Happy && game.Staff.HelpedCustomers > 0, "A trained employee did not reassure the waiting shopper.");
+        check(second.Morale.Mood == CustomerMood.Happy && game.Staff.HelpedCustomers > 0,
+            $"A trained employee did not reassure the waiting shopper. {second.State} at {second.Position}, morale {second.Morale.Mood} ({second.Morale.WaitSeconds:F1}s, open to help {second.OpenToHelp}, walking {second.IsWalking}). Other shopper {first.State} at {first.Position}. Helped {game.Staff.HelpedCustomers}. {game.Staff.DebugStatus}");
 
         duplicate.Stock = 1;
         game.StockChanged(duplicate);

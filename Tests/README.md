@@ -1,5 +1,13 @@
 # Foundation checks
 
+Character checks cover distinct visitor looks, staff appearance reuse, age and build effects on pace, staff right of way, open doorways, furniture clearance, restocker gaze, shared-product conversations, and the closed-eye smile during speech. The debug-only `--preview-cast` option captures the cast, hands and walking in an isolated session under `.tools/cast-review/`.
+
+Crowd checks walk shoppers through occupied destinations and opposite directions in a narrow aisle. They require both routes to finish while maintaining body and fixture clearance. Hair checks inspect every imported character for a skinned body and the expected hair surfaces, textures and sway shapes. Run the debug game with `-- --preview-hair` for the owner's approval views under `.tools/owner-hair-approval/`.
+
+Arm checks sample both sides of four production rigs while standing, walking, turning, carrying a shopping bag, performing all eight social beats, and checking out, picking up, carrying and placing stock. Run the debug game with `-- --preview-arms` to render those actions from front and side angles under `.tools/arm-review/`.
+
+The live-save checks reload during a discounted multi-item payment, with other shoppers waiting and walking. Separate headless processes write and resume an isolated save to verify restoration on startup. The checks cover queue order, routes, morale, staff tasks, rival visitors, camera and pause state, and exactly-once settlement at the agreed price.
+
 Finance checks cover calendar boundaries, settled sales and restocking, payroll vs. cash payments, midnight rent and arrears, layout undo/redo, old saves, and the in-game Day/Week/Month report.
 
 Neighborhood checks run real shoppers through both rival stores while the owner is closed, verify that visible payments settle in the sales ledger, then check closing hours and save restoration. Player-shop checks cover shared front-of-display viewing, matching-stock reroutes, patience, employee reassurance, warning-driven sales help and restocker standby spots, owner conversations and one-time offers, walking through the doorway, touching the cashier-facing tablet, opening the supply cabinet, and serving two registers in parallel. Use `--preview-owner --market` for rendered neighborhood, checkout, and restocking captures in `.tools/neighborhood-review/`.

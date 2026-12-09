@@ -12,6 +12,12 @@ public partial class StoreCamera : Camera3D
     public bool Following { get; private set; }
     private float _pitch = .75f, _distance = 19;
     public bool OverUi { get; set; }
+    internal CameraSave Capture() => new(SavePoint.Of(Focus), Yaw, _pitch, _distance, Following);
+    internal void Restore(CameraSave saved)
+    {
+        Focus = saved.Focus.Value; Yaw = saved.Yaw; _pitch = saved.Pitch; _distance = saved.Distance;
+        Following = saved.Following; UpdatePose();
+    }
     private float MaxDistance => GetParent() is StoreGame { State.Market: not null } ? 42 : 32;
     public override void _Ready() { Fov = 43; Near = .1f; Far = 150; UpdatePose(); }
     public override void _Process(double delta)

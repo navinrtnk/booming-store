@@ -66,11 +66,23 @@ public sealed class StoreTrading(StoreState state)
     public StoreState SettledSnapshot()
     {
         var snapshot = JsonSerializer.Deserialize<StoreState>(state.Serialize())!;
+        snapshot.Live = null;
         if (snapshot.NextKeeperCommand?.TargetsShopper == true) snapshot.NextKeeperCommand = null;
         foreach (var cart in _carts.Values) foreach (var unit in cart)
             snapshot.Returns.Add(new() { ItemId = unit.Receipt.Item.Id, Used = unit.Used, PaidCost = unit.Receipt.Cost });
         var trading = new StoreTrading(snapshot); _ = trading.ProcessReturns().ToArray();
         return StoreState.Parse(snapshot.Serialize());
+    }
+    internal CartSave CaptureCart(ulong buyer) => new(
+        _carts.TryGetValue(buyer, out var cart) ?
+            cart.Select(unit => new CartLineSave(unit.Receipt.Item.Id, unit.Receipt.Price, unit.Receipt.Cost, unit.Used)).ToArray() : [],
+        _discountedCarts.Contains(buyer));
+
+    internal void RestoreCart(ulong buyer, CartSave saved, IReadOnlyDictionary<int, StoreItem> items)
+    {
+        if (saved.Lines.Length == 0) return;
+        _carts.Add(buyer, saved.Lines.Select(line => new Unit(new(items[line.ItemId], line.Price, line.Cost), line.Used)).ToList());
+        if (saved.Discounted) _discountedCarts.Add(buyer);
     }
     public CheckoutReceipt? Checkout(ulong buyer)
     {

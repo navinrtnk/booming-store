@@ -9,6 +9,7 @@ public partial class StoreGame : Node3D
 {
     public StoreState State { get; private set; } = new();
     public ShopNavigation Navigation { get; } = new();
+    internal CharacterCast Cast { get; } = new();
     public StoreCamera Camera { get; private set; } = null!;
     public StoreHud Hud { get; private set; } = null!;
     public CheckoutCoordinator Registers { get; private set; } = null!;
@@ -35,6 +36,7 @@ public partial class StoreGame : Node3D
             if (Keeper != null) yield return Keeper.Actor;
         }
     }
+    internal IEnumerable<PersonActor> SpeakingPeople => People.Concat(Showrooms.SelectMany(showroom => showroom.MovingArea));
     public const float SlowSpeed = .6f, MediumSpeed = 1f, FastSpeed = 2f;
     private float _resumeSpeed = SlowSpeed;
     public float Speed { get; private set; } = SlowSpeed;
@@ -64,14 +66,25 @@ public partial class StoreGame : Node3D
     private int _moving, _rotation;
     private Vector3? _wallStart;
     private float _hudTime, _lastYaw;
-    private readonly CustomerArrivals _arrivals = new(() => GD.Randf());
+    private float _nextShopperChat;
+    private readonly RandomNumberGenerator _shoppingRandom = new();
+    private CustomerArrivals _arrivals = null!;
+    private ulong _nextShopperId = 1;
+    internal ulong AllocateShopperId() => _nextShopperId++;
+    internal float NextShoppingRoll() => _shoppingRandom.Randf();
     private int _profile;
     private (Vector3? Point, int Rotation, int Color, int? Selected, string Tool, Vector3? WallStart, bool OverUi)? _previewState;
     private bool _previewValid, _closing, _floorGrid;
-    internal string SavePath => ProjectSettings.GlobalizePath(_automatedChecks ? "res://.godot/test-results/store.json" : "user://store.json");
+    internal string SavePath => ProjectSettings.GlobalizePath(_automatedChecks ?
+        (_restartProbe ? "res://.godot/test-results/live-restart/store.json" : "res://.godot/test-results/store.json") : "user://store.json");
     private bool _automatedChecks = false;
+    private bool _restartProbe;
     private bool _quitting;
     private double _autosaveSeconds;
+#if DEBUG
+    private const string ResumeProbe = "--verify-resume";
+    private const string ResumeFixture = "--save-resume-fixture";
+#endif
 
     public override void _Ready()
     {
@@ -84,23 +97,39 @@ public partial class StoreGame : Node3D
         FloatingLabels = new CanvasLayer { Name = "FloatingLabels", Layer = 0 }; AddChild(FloatingLabels);
         Visuals.LabelLayer = FloatingLabels; Visuals.LabelCamera = Camera;
 #if DEBUG
-        _automatedChecks = OS.GetCmdlineUserArgs().Any(arg => arg is "--test" or "--preview-walk" or "--preview-owner");
+        _automatedChecks = OS.GetCmdlineUserArgs().Any(arg => arg is "--test" or "--preview-walk" or "--preview-owner" or
+            "--preview-cast" or "--preview-arms" or "--preview-hair" or ResumeProbe or ResumeFixture);
+        _restartProbe = OS.GetCmdlineUserArgs().Any(arg => arg is ResumeProbe or ResumeFixture);
 #endif
         Preferences = _automatedChecks ? new() : GamePreferences.Load(PreferencesPath);
         Audio = new StoreAudio(); AddChild(Audio); Audio.Build(this);
+        _arrivals = new CustomerArrivals(NextShoppingRoll);
+        if (_automatedChecks) _shoppingRandom.Seed = 42; else _shoppingRandom.Randomize();
         if (Preferences.Fullscreen) SetFullscreen(true, false);
         Seed(); _trading = new(State); Registers = new CheckoutCoordinator(this);
-        if (!_automatedChecks && File.Exists(SavePath)) TryLoad(false);
+        var loadOnStartup = !_automatedChecks;
+#if DEBUG
+        loadOnStartup |= OS.GetCmdlineUserArgs().Contains(ResumeProbe);
+#endif
+        var startup = loadOnStartup ? StorePersistence.Load(SavePath) : default;
+        if (startup.State is { } loaded) SetLoadedState(loaded);
         if (State.MigratedFromStackedStock) EnsureSupplyCabinet();
         Rebuild();
         Keeper = new Shopkeeper(); AddChild(Keeper); Keeper.Build(this);
         Staff = new EmployeeManager(this); Staff.Bind();
         Pictures = new CatalogPictures(); AddChild(Pictures); Pictures.Build(Visuals);
         Rebuild(); Hud = new StoreHud(); AddChild(Hud); Hud.Build(this);
+        RestoreLive(startup.State?.Live);
+        if (startup.State != null && startup.Recovered) Notify("Recovered the previous save", "The latest save couldn't be read.");
         SetProcess(true);
 #if DEBUG
-        if (OS.GetCmdlineUserArgs().Contains("--preview-owner")) CallDeferred(nameof(ReviewOwner));
+        if (OS.GetCmdlineUserArgs().Contains("--preview-cast")) CallDeferred(nameof(ReviewCast));
+        else if (OS.GetCmdlineUserArgs().Contains("--preview-hair")) CallDeferred(nameof(ReviewHair));
+        else if (OS.GetCmdlineUserArgs().Contains("--preview-arms")) CallDeferred(nameof(ReviewArms));
+        else if (OS.GetCmdlineUserArgs().Contains("--preview-owner")) CallDeferred(nameof(ReviewOwner));
         else if (OS.GetCmdlineUserArgs().Contains("--preview-walk")) CallDeferred(nameof(ReviewWalking));
+        else if (OS.GetCmdlineUserArgs().Contains(ResumeFixture)) CallDeferred(nameof(WriteResumeFixture));
+        else if (OS.GetCmdlineUserArgs().Contains(ResumeProbe)) CallDeferred(nameof(VerifyStartupResume));
         else if (_automatedChecks) CallDeferred(nameof(RunChecks));
 #endif
     }
@@ -108,6 +137,11 @@ public partial class StoreGame : Node3D
     private async void RunChecks() => await FoundationChecks.Run(this);
     private async void ReviewOwner() => await OwnerPreview.Run(this);
     private async void ReviewWalking() => await WalkingPreview.Run(this);
+    private async void WriteResumeFixture() => await LiveResumeChecks.WriteFixture(this);
+    private async void VerifyStartupResume() => await LiveResumeChecks.VerifyStartup(this);
+    private async void ReviewCast() => await CharacterChecks.Preview(this);
+    private async void ReviewHair() => await CharacterChecks.PreviewHair(this);
+    private async void ReviewArms() => await ArmMotionChecks.Preview(this);
 #endif
     public override void _Notification(int what)
     {
@@ -116,10 +150,12 @@ public partial class StoreGame : Node3D
     public async Task QuitCleanly(int code = 0)
     {
         if (_quitting) return;
-        _quitting = true; if (!_automatedChecks && Hud != null) Save(false); SetProcess(false); Keeper?.SetProcess(false);
-        foreach (var actor in People) actor.SetProcess(false);
+        if (!_automatedChecks && Hud != null && !Save(false)) return;
+        _quitting = true; SetProcess(false); Keeper?.SetProcess(false);
+        foreach (var actor in SpeakingPeople) { actor.SetProcess(false); actor.StopVoice(); }
         _district.ProcessMode = ProcessModeEnum.Disabled;
         Audio?.StopAll();
+        PersonActor.DrainAppearancePreload();
         // Godot releases stopped playback on its audio thread; allow its fade-out to drain.
         await Task.Delay(200);
         if (IsInsideTree()) GetTree().Quit(code);
@@ -165,7 +201,8 @@ public partial class StoreGame : Node3D
     private void EnsureSupplyCabinet()
     {
         if (State.Items.Any(i => i.Kind == "stockroom") || State.Items.Count >= 600) return;
-        foreach (var point in Enumerable.Range(0, 24 * 20).Select(i => ShopNavigation.Point(new(i % 24, i / 24)))
+        foreach (var point in Enumerable.Range(0, ShopNavigation.Width * ShopNavigation.Depth)
+            .Select(i => ShopNavigation.Point(new(i % ShopNavigation.Width, i / ShopNavigation.Width)))
             .OrderBy(p => p.DistanceSquaredTo(new(-5.15f, 0, -3.1f))))
         {
             var item = new StoreItem { Id = State.NextId, Kind = "stockroom", X = point.X, Z = point.Z, Stock = 1, Price = 480, Color = 2 };
@@ -193,7 +230,7 @@ public partial class StoreGame : Node3D
     {
         var center = new Vector3(item.X, 0, item.Z);
         var half = item.Footprint / 2;
-        var standOff = item.ParentId == 0 ? .34f : .20f;
+        var standOff = ShopNavigation.BlockingFootprint(State, item) ? ShopNavigation.Clearance + .09f : .20f;
         return Enumerable.Range(0, ShopNavigation.Width * ShopNavigation.Depth)
             .Select(index => ShopNavigation.Point(new(index % ShopNavigation.Width, index / ShopNavigation.Width)))
             .Where(point => point.DistanceTo(center) is >= .53f and <= 1.8f &&
@@ -209,7 +246,7 @@ public partial class StoreGame : Node3D
         if (item.Stock == 1 && State.NextKeeperCommand is { Kind: KeeperCommandKind.Restock } next && next.ItemId == item.Id)
             State.NextKeeperCommand = null;
         _history.Clear();
-        if (item.ParentId == 0 && item.Kind != "rug") Navigation.Rebuild(State);
+        if (ShopNavigation.BlockingFootprint(State, item)) Navigation.Rebuild(State);
         RefreshItem(item);
     }
 
@@ -277,6 +314,8 @@ public partial class StoreGame : Node3D
     }
     public override void _Process(double delta)
     {
+        if (Speed > 0 && (Open || State.Market != null))
+            PersonActor.PreloadNextVisitor(Cast.NextVisitorAsset());
         if (Speed > 0) { _autosaveSeconds += delta; if (_autosaveSeconds >= 60) { _autosaveSeconds = 0; Save(false); } }
         if (Speed > 0)
         {
@@ -302,9 +341,18 @@ public partial class StoreGame : Node3D
             if (!s.Finished) return false;
             StoreClock.RecordDeparture(State, s.Morale.Mood);
             if (SelectedShopper == s) { SelectedShopper = null; Hud.RefreshInspector(); }
+            s.ReleaseAppearance();
             s.QueueFree();
             return true;
         });
+        if (dt > 0 && Shoppers.Count >= 2)
+        {
+            _nextShopperChat -= (float)Math.Min(delta, .1);
+            if (_nextShopperChat <= 0)
+            {
+                _nextShopperChat = TalkAmongShoppers() ? 3f : .65f;
+            }
+        }
         if (Open)
         {
             State.TradingSeconds += dt;
@@ -323,6 +371,27 @@ public partial class StoreGame : Node3D
         if (Mathf.Abs(Mathf.Sin(Camera.Yaw) - Mathf.Sin(_lastYaw)) > .25f || Mathf.Abs(Mathf.Cos(Camera.Yaw) - Mathf.Cos(_lastYaw)) > .25f) RebuildWalls();
         UpdateOverlay();
         _hudTime += (float)delta; if (_hudTime > .15f) { Hud.RefreshStats(); _hudTime = 0; }
+    }
+    internal bool TalkAmongShoppers()
+    {
+        for (var i = 0; i < Shoppers.Count; i++)
+        for (var j = i + 1; j < Shoppers.Count; j++)
+        {
+            var first = Shoppers[i];
+            var second = Shoppers[j];
+            var distance = first.Position.DistanceSquaredTo(second.Position);
+            var matching = first.Choice != null && first.Choice == second.Choice;
+            if (!first.BrowsingWithOthers || !second.BrowsingWithOthers || first.SocialCooldown > 0 || second.SocialCooldown > 0 ||
+                first.HasSocialBeat || second.HasSocialBeat || distance is < .32f || distance > (matching ? 4.4f : 2.6f) ||
+                !Navigation.IsSegmentClear(first.Position, second.Position)) continue;
+            if (second.SocialInitiative > first.SocialInitiative) (first, second) = (second, first);
+            first.SocialCooldown = 25 / first.SocialInitiative;
+            second.SocialCooldown = 25 / second.SocialInitiative;
+            first.React(PersonBeat.Chat, second.EyeFocus, VoiceLine.Browse);
+            second.React(PersonBeat.Listen, first.EyeFocus, VoiceLine.Agree, .82f);
+            return true;
+        }
+        return false;
     }
     public override void _UnhandledInput(InputEvent e)
     {
@@ -724,22 +793,22 @@ public partial class StoreGame : Node3D
         Notify($"Day {State.Day} · Open for business", reachable < available.Length ? $"{available.Length - reachable} product(s) cannot be reached. Review the layout after closing." : "Customers are on their way. Prices influence their buying decisions."); Hud.RefreshInspector();
     }
     public void Abandon(Shopper shopper)
-    { shopper.HasBasket = false; _trading.Cancel(shopper.GetInstanceId(), true); Queue.Remove(shopper); Registers.RefreshRoutes(); ProcessReturns(); Notify("Customer left disappointed", "Their item returns at wholesale cost with no profit."); }
+    { shopper.HasBasket = false; _trading.Cancel(shopper.VisitId, true); Queue.Remove(shopper); Registers.RefreshRoutes(); ProcessReturns(); Notify("Customer left disappointed", "Their item returns at wholesale cost with no profit."); }
     private void ProcessReturns()
     {
         if (State.Returns.Count == 0) return;
-        foreach (var item in _trading.ProcessReturns(i => i.ParentId != 0 || i.Kind == "rug" || !People.Any(p => Math.Abs(p.Position.X - i.X) < i.Footprint.X / 2 + .2f && Math.Abs(p.Position.Z - i.Z) < i.Footprint.Y / 2 + .2f))) StockChanged(item);
+        foreach (var item in _trading.ProcessReturns(item => ShopNavigation.HasRoomFor(State, item, People))) StockChanged(item);
     }
     public int Reserved(StoreItem item) => _trading?.Reserved(item) ?? 0;
-    public int CartCount(Shopper shopper) => _trading.CartCount(shopper.GetInstanceId());
-    public decimal CartValue(Shopper shopper) => _trading.CartValue(shopper.GetInstanceId());
+    public int CartCount(Shopper shopper) => _trading.CartCount(shopper.VisitId);
+    public decimal CartValue(Shopper shopper) => _trading.CartValue(shopper.VisitId);
     public bool TakeItem(Shopper shopper, StoreItem item)
     {
-        if (!_trading.TryReserve(shopper.GetInstanceId(), item, shopper.PriceFor(item))) return false;
+        if (!_trading.TryReserve(shopper.VisitId, item, shopper.PriceFor(item))) return false;
         shopper.AcceptedOffer(item);
         shopper.HasBasket = true; StockChanged(item); return true;
     }
-    internal bool TryDiscountCart(Shopper shopper) => _trading.TryApplyCourtesyOffer(shopper.GetInstanceId());
+    internal bool TryDiscountCart(Shopper shopper) => _trading.TryApplyCourtesyOffer(shopper.VisitId);
     public bool JoinQueue(Shopper shopper)
     {
         if (CartCount(shopper) == 0 && (shopper.Choice == null || !TakeItem(shopper, shopper.Choice))) return false;
@@ -749,7 +818,7 @@ public partial class StoreGame : Node3D
     {
         shopper.HasBasket = false;
         if (Queue.Remove(shopper)) Registers.RefreshRoutes();
-        _trading?.Cancel(shopper.GetInstanceId());
+        _trading?.Cancel(shopper.VisitId);
         if (_trading != null) ProcessReturns();
     }
     public Vector3 QueueSpot(int index)
@@ -761,6 +830,8 @@ public partial class StoreGame : Node3D
     public StoreItem? RegisterFor(Shopper shopper) => Registers.Find(shopper.RegisterId);
     public Vector3? CashierSpot => (Registers.Find(State.KeeperRegisterId) ?? Checkout) is { } counter ? CheckoutCoordinator.StaffSpot(counter) : null;
     public bool CanServe(Shopper shopper) => Keeper.CanServe(shopper) || Staff.CanServe(shopper);
+    internal bool HoldsServicePosition(PersonActor actor) => Keeper != null && actor == Keeper.Actor ?
+        Keeper.HoldsServicePosition : Staff?.HoldsServicePosition(actor) == true;
     public void BeginPayment(Shopper shopper)
     {
         var actor = Keeper.CanServe(shopper) ? Keeper.Actor : Staff.CashierFor(shopper);
@@ -770,7 +841,7 @@ public partial class StoreGame : Node3D
     public bool CompleteSale(Shopper shopper)
     {
         if (!CanServe(shopper)) return false;
-        var receipt = _trading.Checkout(shopper.GetInstanceId());
+        var receipt = _trading.Checkout(shopper.VisitId);
         if (receipt == null) return false;
         var price = receipt.Price;
         Payroll.PayArrears(State);
@@ -785,11 +856,16 @@ public partial class StoreGame : Node3D
     {
         try
         {
-            Keeper?.SyncPosition(); Staff?.Sync(); var snapshot = _trading?.SettledSnapshot() ?? State; snapshot.WasOpen = Open; snapshot.OwnerWorkingCheckout = Keeper?.OperatingRegisterId != 0; StorePersistence.Save(SavePath, snapshot);
-            if (announce) Notify("Store saved", "Layout, stock and settled finances saved. Clock, payroll and shifts are preserved; unpaid baskets return to stock.");
+            Keeper.SyncPosition(); Staff.Sync();
+            State.WasOpen = Open; State.OwnerWorkingCheckout = Keeper.OperatingRegisterId != 0;
+            State.Live = CaptureLive();
+            try { StorePersistence.Save(SavePath, State); }
+            finally { State.Live = null; }
+            if (announce) Notify("Store saved", "Shoppers, baskets, checkout lines and work in progress are saved.");
             return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { Notify("Couldn't save the store", ex.Message); return false; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)
+        { Notify("Couldn't save the store", ex.Message); return false; }
     }
     public void NewStore() => StartNewStore(true);
     private void StartNewStore(bool competition)
@@ -857,18 +933,99 @@ public partial class StoreGame : Node3D
         }
         ApplyLoaded(loaded.State);
         if (loaded.Recovered) Notify("Recovered the previous save", "The latest save couldn't be read.");
-        else if (announce) Notify("Store loaded", "Unpaid shopping carts are cleared; your settled finances are preserved.");
+        else if (announce) Notify("Store loaded", _restoredLive ?
+            "Resumed the saved shop." : "Loaded the store layout, stock and finances.");
     }
     private void ApplyLoaded(StoreState loaded)
     {
         _districtMarket = null;
-        foreach (var s in Shoppers) s.QueueFree(); Shoppers.Clear(); Queue.Clear();
-        State = loaded; _trading = new(State); Open = loaded.WasOpen; _arrivals.Reset(); _autosaveSeconds = 0; _closing = false; Speed = _resumeSpeed; Audio?.SetPaused(false); Selected = null; SelectedShopper = null; _history.Clear();
+        foreach (var s in Shoppers) { s.ReleaseAppearance(); s.StopVoice(); s.SetProcess(false); s.QueueFree(); }
+        Shoppers.Clear(); Queue.Clear(); _nextShopperChat = 0;
+        SetLoadedState(loaded);
         if (Hud != null)
         {
             if (State.MigratedFromStackedStock) EnsureSupplyCabinet();
-            CancelTool(); Rebuild(); Keeper.BindState(); Staff?.Bind(); ProcessReturns(); Hud.RefreshCatalog();
+            CancelTool(); Rebuild(); Keeper.BindState(); Staff.Bind(); RestoreLive(loaded.Live);
+            if (!_restoredLive) ProcessReturns();
+            Hud.RefreshCatalog();
         }
+    }
+    private void SetLoadedState(StoreState loaded)
+    {
+        State = loaded; _trading = new(State); Open = loaded.WasOpen;
+        _closing = false; _autosaveSeconds = 0; Speed = _resumeSpeed;
+        _arrivals.Reset(); _profile = 0; _nextShopperId = 1; Cast.VisitorCursor = 0;
+        _nextShopperChat = 0;
+        Selected = null; SelectedShopper = null; _history.Clear();
+    }
+
+    private IEnumerable<RivalShowroom> Showrooms => _district.GetChildren()
+        .SelectMany(building => building.GetChildren().OfType<RivalShowroom>());
+    private bool _restoredLive;
+    private LiveStoreSave CaptureLive()
+    {
+        var shoppers = Shoppers.Select(shopper => shopper.Capture(_trading.CaptureCart(shopper.VisitId))).ToArray();
+        var ids = shoppers.Select(shopper => shopper.Id).ToHashSet();
+        if (State.NextKeeperCommand is { TargetsShopper: true } command && !ids.Contains(command.ShopperId))
+            State.NextKeeperCommand = null;
+        return new(Speed, _resumeSpeed, _closing, _profile, _nextShopperId, Cast.VisitorCursor, _shoppingRandom.State,
+            _arrivals.Remaining, _nextShopperChat, Camera.Capture(), Hud.Compact, CutWalls, Selected?.Id ?? 0,
+            SelectedShopper?.VisitId ?? 0, shoppers, Queue.Select(shopper => shopper.VisitId).ToArray(), Keeper.Capture(),
+            Staff.Capture(ids), Staff.CaptureDelays(), Showrooms.Select(showroom => showroom.Capture()).ToArray(),
+            _openCabinets.Select(entry => new CabinetSave(entry.Key, entry.Value,
+                _objects.GetValueOrDefault(entry.Key)?.GetNodeOrNull<Node3D>("RightDoor")?.Rotation.Y ?? 0)).ToArray(),
+            _history.Capture(), new BuildSave(Tool, Category, PaintColor, FloorStyle, ShelfLevel, _placing?.Id, _moving,
+                _rotation, SavePoint.Of(_wallStart)));
+    }
+    private void RestoreLive(LiveStoreSave? saved)
+    {
+        State.Live = null; _restoredLive = saved != null;
+        if (saved == null) { Audio.SetPaused(false); return; }
+        _profile = saved.Profile; _nextShopperId = saved.NextShopperId;
+        _shoppingRandom.State = saved.RandomState; Cast.VisitorCursor = saved.CastCursor;
+        _arrivals.Remaining = saved.ArrivalTime; _nextShopperChat = saved.ShopperChat; _closing = saved.Closing;
+        var items = State.Items.ToDictionary(item => item.Id);
+        var shoppers = new Dictionary<ulong, Shopper>();
+        foreach (var entry in saved.Shoppers)
+        {
+            var shopper = new Shopper(); AddChild(shopper); shopper.Restore(this, entry, items);
+            Shoppers.Add(shopper); shoppers.Add(entry.Id, shopper);
+            _trading.RestoreCart(entry.Id, entry.Cart, items);
+        }
+        foreach (var id in saved.Queue) Queue.Add(shoppers[id]);
+        Keeper.Restore(saved.Owner, shoppers);
+        Staff.Restore(saved.Staff, saved.StaffDelays, shoppers);
+        foreach (var showroom in Showrooms)
+            showroom.Restore(saved.Rivals.Single(rival => rival.Store == showroom.Store));
+        var actors = People.ToDictionary(actor => actor.AppearanceId);
+        Keeper.Actor.RestoreYield(saved.Owner.Actor, actors);
+        foreach (var entry in saved.Shoppers) shoppers[entry.Id].RestoreYield(entry.Actor, actors);
+        foreach (var entry in saved.Staff) actors[entry.Appearance].RestoreYield(entry.Actor, actors);
+        foreach (var cabinet in saved.Cabinets)
+        {
+            _openCabinets[cabinet.ItemId] = cabinet.Target;
+            var node = _objects[cabinet.ItemId];
+            if (node.GetNodeOrNull<Node3D>("RightDoor") is { } right) right.Rotation = new(0, cabinet.Angle, 0);
+            if (node.GetNodeOrNull<Node3D>("LeftDoor") is { } left) left.Rotation = new(0, -cabinet.Angle * .63f, 0);
+        }
+        Selected = items.GetValueOrDefault(saved.SelectedItem);
+        SelectedShopper = shoppers.GetValueOrDefault(saved.SelectedShopper);
+        if (saved.History is { } history) _history.Restore(history);
+        if (saved.Build is { } build)
+        {
+            Tool = build.Tool; Category = build.Category; PaintColor = build.Color; FloorStyle = build.Floor; ShelfLevel = build.Shelf;
+            _placing = build.Placing == null ? null : Catalog.Get(build.Placing);
+            _moving = build.Moving; _rotation = build.Rotation; _wallStart = build.WallStart?.Value;
+            if (_moving != 0)
+            {
+                _objects[_moving].Hide();
+                foreach (var item in State.Items.Where(item => item.ParentId == _moving)) _objects[item.Id].Hide();
+            }
+        }
+        CutWalls = saved.CutWalls; Camera.Restore(saved.Camera); RebuildWalls(); UpdateOverlay(true);
+        Hud.RestoreChrome(saved.Compact);
+        _resumeSpeed = saved.ResumeSpeed; SetSpeed(saved.Speed);
+        Hud.RefreshInspector();
     }
     private Shopper? PickShopper(Vector2 screen, out float nearest)
     {

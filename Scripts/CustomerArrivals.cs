@@ -6,6 +6,7 @@ public sealed class CustomerArrivals(Func<float> random)
 {
     public const int Capacity = 6;
     private float _remaining = 12;
+    internal float Remaining { get => _remaining; set => _remaining = value; }
     public void Reset() => _remaining = Between(12, 18);
     private float Between(float minimum, float maximum) => minimum + Math.Clamp(random(), 0, 1) * (maximum - minimum);
     public bool Tick(float elapsed, int shoppers, bool entranceClear, double hour = 14, double reputation = .5, bool neighborhood = false, double appeal = 1)

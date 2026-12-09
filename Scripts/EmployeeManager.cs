@@ -5,6 +5,7 @@ namespace BoomingStore;
 public enum EmployeeRole { Restocking, Sales, Cashier }
 public sealed class EmployeeData
 {
+    public int Appearance { get; set; } = -1;
     public EmployeeRole Role { get; set; }
     public int TrainingLevel { get; set; }
     public bool Summoned { get; set; } = true;
@@ -31,6 +32,10 @@ public sealed class EmployeeManager(StoreGame game)
         public Shopper? Conversation;
         public int ClearingDisplay;
         public Vector3? Standby;
+        public readonly HashSet<ulong> Greeted = [];
+        public float PatrolDelay, WatchDelay;
+        public int PatrolStop;
+        public Shopper? Watching;
     }
     private readonly List<Worker> _workers = [];
     private readonly Dictionary<int, double> _blockedUntil = [];
@@ -42,7 +47,7 @@ public sealed class EmployeeManager(StoreGame game)
     public bool Hire(EmployeeRole role)
     {
         if (!Enum.IsDefined(role) || game.State.Employees.Count >= 3) return false;
-        var employee = new EmployeeData { Role = role, Summoned = false };
+        var employee = new EmployeeData { Role = role, Summoned = false, Appearance = AvailableAppearance() };
         if (role == EmployeeRole.Sales && !SalesTraining.Train(game.State, employee))
         { game.Notify("Level 1 sales training costs $1,000."); return false; }
         game.ClearEditHistory();
@@ -50,6 +55,8 @@ public sealed class EmployeeManager(StoreGame game)
         game.Notify("Employee hired", $"Summon them from Staff to start their ${Payroll.HourlyRate:N0}/hour shift.");
         return true;
     }
+    private int AvailableAppearance() => Enumerable.Range(CharacterCast.FirstEmployeeLook, CharacterCast.EmployeeLimit - CharacterCast.FirstEmployeeLook)
+        .First(id => game.State.Employees.All(employee => employee.Appearance != id));
     public bool TrainSales(int index)
     {
         if (index < 0 || index >= game.State.Employees.Count) return false;
@@ -79,11 +86,14 @@ public sealed class EmployeeManager(StoreGame game)
     {
         ReleaseConversation(worker);
         ReleaseRegister(worker);
-        Payroll.EndShift(game.State, worker.Data); worker.Actor.StopVoice(); worker.Actor.QueueFree(); _workers.Remove(worker);
+        Payroll.EndShift(game.State, worker.Data); worker.Actor.StopVoice(); worker.Actor.ReleaseAppearance(); worker.Actor.QueueFree(); _workers.Remove(worker);
     }
     private void Spawn(EmployeeData data)
     {
-        var actor = new PersonActor(); game.AddChild(actor); actor.Build(game, 2 + _workers.Count);
+        if (data.Appearance < 0) data.Appearance = AvailableAppearance();
+        var actor = new PersonActor(); game.AddChild(actor);
+        actor.Build(game, data.Appearance + 19, appearance: data.Appearance);
+        actor.RoutePriority = 1;
         var position = new Vector3(data.X, 0, data.Z);
         actor.PlaceAt(game.Navigation.CanStand(position) ? position : game.Navigation.Entrance);
         actor.Say(RoleLabel(data)); var worker = new Worker(data, actor);
@@ -92,11 +102,35 @@ public sealed class EmployeeManager(StoreGame game)
     }
     public void Bind()
     {
-        foreach (var w in _workers) { ReleaseConversation(w); w.Actor.StopVoice(); w.Actor.QueueFree(); }
+        foreach (var w in _workers) { ReleaseConversation(w); w.Actor.StopVoice(); w.Actor.ReleaseAppearance(); w.Actor.QueueFree(); }
         _workers.Clear(); _blockedUntil.Clear(); foreach (var data in game.State.Employees.Where(e => e.Summoned)) Spawn(data);
     }
     public void Sync()
     { foreach (var w in _workers) { w.Data.X = w.Actor.Position.X; w.Data.Z = w.Actor.Position.Z; } }
+    internal EmployeeSave[] Capture(IReadOnlySet<ulong> shoppers) => _workers.Select(w => new EmployeeSave(w.Data.Appearance,
+        w.Actor.CaptureActor(), (int)w.Stage, w.Timer, w.Retry, VisitFor(w.Conversation), w.ClearingDisplay,
+        SavePoint.Of(w.Standby), w.Greeted.Where(shoppers.Contains).ToArray(), w.PatrolDelay, w.WatchDelay, w.PatrolStop,
+        VisitFor(w.Watching))).ToArray();
+    internal StaffDelaySave[] CaptureDelays() => _blockedUntil.Select(entry => new StaffDelaySave(entry.Key, entry.Value)).ToArray();
+    private static ulong VisitFor(Shopper? shopper) => shopper != null && GodotObject.IsInstanceValid(shopper) && !shopper.Finished ? shopper.VisitId : 0;
+    internal static bool ValidStage(int stage) => Enum.IsDefined((WorkStage)stage);
+    internal void Restore(EmployeeSave[] saved, StaffDelaySave[] delays, IReadOnlyDictionary<ulong, Shopper> shoppers)
+    {
+        foreach (var delay in delays) _blockedUntil.Add(delay.ItemId, delay.Until);
+        var byAppearance = saved.ToDictionary(w => w.Appearance);
+        foreach (var worker in _workers)
+        {
+            var entry = byAppearance[worker.Data.Appearance];
+            worker.Stage = (WorkStage)entry.Stage; worker.Timer = entry.Timer; worker.Retry = entry.Retry;
+            worker.Conversation = shoppers.GetValueOrDefault(entry.Customer); worker.ClearingDisplay = entry.ClearingDisplay;
+            worker.Standby = entry.Standby?.Value; worker.Greeted.UnionWith(entry.Greeted);
+            worker.PatrolDelay = entry.PatrolDelay; worker.WatchDelay = entry.WatchDelay; worker.PatrolStop = entry.PatrolStop;
+            worker.Watching = shoppers.GetValueOrDefault(entry.Watching);
+            if (worker.Data.Collected && game.State.Items.FirstOrDefault(item => item.Id == worker.Data.Target) is { } carrying)
+                worker.Actor.SetCargo(carrying.Product.Name);
+            worker.Actor.RestoreActor(entry.Actor);
+        }
+    }
     public bool SetRole(int index, EmployeeRole role)
     {
         if (index < 0 || index >= game.State.Employees.Count || !Enum.IsDefined(role)) return false;
@@ -105,7 +139,7 @@ public sealed class EmployeeManager(StoreGame game)
         { game.Notify("Level 1 sales training costs $1,000."); return false; }
         game.ClearEditHistory(); if (_workers.FirstOrDefault(w => w.Data == data) is { } previous) ReleaseRegister(previous); data.Role = role;
         var worker = _workers.FirstOrDefault(w => w.Data == data);
-        if (worker != null) { worker.Actor.Stop(); worker.Stage = WorkStage.Idle; worker.Retry = 0; ReleaseConversation(worker); worker.Standby = null; worker.ClearingDisplay = 0; TradeGestures.Clear(worker.Actor); worker.Actor.Say(RoleLabel(data)); }
+        if (worker != null) { worker.Actor.Stop(); worker.Stage = WorkStage.Idle; worker.Retry = 0; ReleaseConversation(worker); worker.Standby = null; worker.ClearingDisplay = 0; worker.PatrolDelay = 0; worker.Watching = null; TradeGestures.Clear(worker.Actor); worker.Actor.Say(RoleLabel(data)); }
         return true;
     }
     public bool Dismiss(int index)
@@ -138,6 +172,8 @@ public sealed class EmployeeManager(StoreGame game)
         Sync();
     }
     public PersonActor? ActorFor(EmployeeData data) => _workers.FirstOrDefault(w => w.Data == data)?.Actor;
+    internal bool HoldsServicePosition(PersonActor actor) =>
+        _workers.Any(worker => worker.Actor == actor && worker.Stage is WorkStage.Serving or WorkStage.Collecting or WorkStage.Placing);
     public bool HasPayment(EmployeeData data)
     {
         if (data.RegisterId == 0) return false;
@@ -204,32 +240,19 @@ public sealed class EmployeeManager(StoreGame game)
 
     private void Help(Worker w, float dt)
     {
+        w.PatrolDelay = Math.Max(0, w.PatrolDelay - dt);
         if (w.Conversation is { } customer)
         {
-            if (!GodotObject.IsInstanceValid(customer) || !customer.OpenToHelp || w.Actor.ConsumeRouteFailure() || w.Retry <= 0)
+            if (GodotObject.IsInstanceValid(customer) && customer.OpenToHelp && TrySpeakWithShopper(w, customer, dt))
+            { PatrolSalesFloor(w); return; }
+            if (!GodotObject.IsInstanceValid(customer) || !customer.OpenToHelp || w.Actor.ConsumeRouteFailure() || w.Retry <= 0 || !w.Actor.IsWalking)
             {
                 ReleaseConversation(w);
                 w.Retry = 1;
             }
-            else if (!w.Actor.IsWalking)
-            {
-                var distance = w.Actor.Position.DistanceTo(customer.Position);
-                if (distance is >= .72f and <= 1.7f && game.Navigation.IsSegmentClear(w.Actor.Position, customer.Position))
-                {
-                    w.Actor.Face(customer.Position, dt);
-                    if (customer.ReceiveHelp(w.Actor.Position, w.Data.TrainingLevel))
-                    {
-                        w.Actor.React(PersonBeat.Chat, customer.Position + Vector3.Up * 1.42f, VoiceLine.Greeting);
-                        HelpedCustomers++;
-                    }
-                    ReleaseConversation(w);
-                    w.Retry = 2.5f;
-                }
-                else { ReleaseConversation(w); w.Retry = 1; }
-            }
             return;
         }
-        if (w.Retry > 0) return;
+        if (w.Retry > 0) { GreetPasserby(w); return; }
         w.Retry = 2;
         var shoppers = game.Shoppers.Where(s => s.OpenToHelp &&
                 (!s.WaitingForService || s.Morale.WaitSeconds >= 25) && _workers.All(other => other.Conversation != s))
@@ -239,14 +262,73 @@ public sealed class EmployeeManager(StoreGame game)
         foreach (var shopper in shoppers)
         {
             if (shopper.IsWalking) continue;
+            if (TrySpeakWithShopper(w, shopper, dt)) { PatrolSalesFloor(w); return; }
             var spot = game.ConversationSpot(shopper, w.Actor);
             if (spot is not { } point || !w.Actor.WalkTo(point)) continue;
             w.Conversation = shopper;
+            w.Actor.AttentionTarget = null;
             shopper.SetSalesResponse(true);
             w.Retry = 9;
             return;
         }
-        Idle(w);
+        GreetPasserby(w);
+        PatrolSalesFloor(w);
+    }
+
+    private bool TrySpeakWithShopper(Worker worker, Shopper shopper, float dt)
+    {
+        var actor = worker.Actor;
+        var distance = actor.Position.DistanceSquaredTo(shopper.Position);
+        if (distance is < .25f or > 4.41f || !game.Navigation.IsSegmentClear(actor.Position, shopper.Position) ||
+            !shopper.ReceiveHelp(actor.Position, worker.Data.TrainingLevel)) return false;
+        actor.Stop();
+        actor.Face(shopper.Position, dt);
+        actor.React(PersonBeat.Chat, shopper.EyeFocus, VoiceLine.Greeting);
+        HelpedCustomers++;
+        ReleaseConversation(worker);
+        worker.Retry = 2.5f;
+        return true;
+    }
+
+    private void GreetPasserby(Worker worker)
+    {
+        if (!game.Open || worker.Actor.HasSocialBeat || game.Shoppers.Count == 0) return;
+        if (worker.Greeted.Count > 24) worker.Greeted.RemoveWhere(id => game.Shoppers.All(shopper => shopper.VisitId != id));
+        foreach (var shopper in game.Shoppers)
+        {
+            var id = shopper.VisitId;
+            if (!shopper.AvailableForSocial || shopper.HasSocialBeat || worker.Greeted.Contains(id) ||
+                worker.Actor.Position.DistanceSquaredTo(shopper.Position) > 2.8f ||
+                worker.Actor.Position.DistanceSquaredTo(shopper.Position) < .45f ||
+                !game.Navigation.IsSegmentClear(worker.Actor.Position, shopper.Position)) continue;
+            worker.Greeted.Add(id);
+            worker.Actor.React(PersonBeat.Hello, shopper.EyeFocus, VoiceLine.Greeting);
+            shopper.React(PersonBeat.Listen, worker.Actor.EyeFocus, VoiceLine.Agree, .70f);
+            return;
+        }
+    }
+
+    private void PatrolSalesFloor(Worker worker)
+    {
+        if (!game.Open) { Idle(worker); return; }
+        if (worker.Actor.IsWalking || worker.PatrolDelay > 0) return;
+        worker.PatrolDelay = 2.2f + worker.Data.Appearance % 4 * .65f;
+        var actor = worker.Actor;
+        var center = (worker.PatrolStop++ % 4) switch
+        {
+            0 => new Vector3(-game.State.HalfWidth * .60f, 0, game.State.HalfDepth * .36f),
+            1 => new Vector3(-game.State.HalfWidth * .60f, 0, -game.State.HalfDepth * .38f),
+            2 => new Vector3(game.State.HalfWidth * .60f, 0, -game.State.HalfDepth * .38f),
+            _ => new Vector3(game.State.HalfWidth * .60f, 0, game.State.HalfDepth * .36f)
+        };
+        var candidates = Enumerable.Range(0, ShopNavigation.Width * ShopNavigation.Depth)
+            .Select(index => ShopNavigation.Point(new(index % ShopNavigation.Width, index / ShopNavigation.Width)))
+            .Where(point => point.DistanceSquaredTo(actor.Position) > 1.44f &&
+                point.DistanceSquaredTo(game.Navigation.Entrance) > .95f * .95f &&
+                game.Navigation.CanStand(point) && game.HasPersonalSpace(actor, point, .74f))
+            .OrderBy(point => point.DistanceSquaredTo(center));
+        foreach (var point in candidates)
+            if (actor.WalkTo(point)) { worker.PatrolDelay = 6 + worker.Data.Appearance % 4; return; }
     }
 
     private static void ReleaseConversation(Worker worker)
@@ -260,10 +342,13 @@ public sealed class EmployeeManager(StoreGame game)
         var data = w.Data;
         if (data.Target == 0)
         {
+            if (!w.Actor.IsWalking) WatchSalesFloor(w, dt);
             if (w.Retry > 0 || data.ClockOutRequested) return; w.Retry = 1;
             var empty = game.State.Items.FirstOrDefault(i => i.ForSale && i.Stock == 0 && (!_blockedUntil.TryGetValue(i.Id, out var until) || until <= game.State.WorldHours) && !(game.State.NextKeeperCommand is { Kind: KeeperCommandKind.Restock } next && next.ItemId == i.Id) && !game.State.RestockQueue.Contains(i.Id) && !game.State.Employees.Any(e => e.Target == i.Id));
             if (empty == null) { ReturnToSupply(w); return; }
             data.Target = empty.Id;
+            w.Actor.AttentionTarget = null;
+            w.Watching = null;
             w.Standby = null;
             w.ClearingDisplay = 0;
             w.Stage = WorkStage.Idle;
@@ -305,7 +390,7 @@ public sealed class EmployeeManager(StoreGame game)
         {
             if (!game.HasPersonalSpace(w.Actor, w.Actor.Position, .66f, includeDestinations: false)) { DeliverRoute(w, item); return; }
             w.Timer -= dt; TradeGestures.Placement(w.Actor, item, TradeGestures.PlacementTime - w.Timer, dt);
-            if (w.Timer > 0 || item.ParentId == 0 && item.Kind != "rug" && game.People.Any(p => Math.Abs(p.Position.X - item.X) < item.Footprint.X / 2 + .18f && Math.Abs(p.Position.Z - item.Z) < item.Footprint.Y / 2 + .18f)) return;
+            if (w.Timer > 0 || !ShopNavigation.HasRoomFor(game.State, item, game.People)) return;
             item.RestockNew(); TradeGestures.Clear(w.Actor); data.Target = 0; data.Collected = false; w.Actor.SetCargo(null);
             game.Audio.Play(ShopSound.Place, item.Position);
             game.StockChanged(item);
@@ -314,6 +399,22 @@ public sealed class EmployeeManager(StoreGame game)
             w.Retry = 0;
             if (!data.ClockOutRequested) ReturnToSupply(w);
         }
+    }
+    private void WatchSalesFloor(Worker worker, float dt)
+    {
+        var actor = worker.Actor;
+        bool OnSalesFloor(Shopper shopper) => GodotObject.IsInstanceValid(shopper) && !shopper.Finished &&
+            shopper.State is not (Shopper.Activity.Arriving or Shopper.Activity.Exiting or Shopper.Activity.Leaving);
+        worker.WatchDelay -= dt;
+        if (worker.WatchDelay <= 0 || worker.Watching != null && !GodotObject.IsInstanceValid(worker.Watching))
+        {
+            worker.Watching = game.Shoppers.Where(OnSalesFloor).MinBy(shopper =>
+                shopper.Position.DistanceSquaredTo(actor.Position) + (game.Navigation.IsSegmentClear(actor.Position, shopper.Position) ? 0 : 100));
+            worker.WatchDelay = .65f;
+        }
+        var focus = worker.Watching?.EyeFocus ?? game.Navigation.ArrivalSpot + Vector3.Up * 1.35f;
+        actor.AttentionTarget = focus;
+        actor.FaceWorld(focus, dt * .64f);
     }
     private void ReturnToSupply(Worker worker)
     {

@@ -47,7 +47,9 @@ internal static class TradeGestures
         actor.AttentionTarget = target;
         var direction = target - actor.GlobalPosition;
         direction.Y = 0;
-        actor.CarryTarget = actor.GlobalPosition + direction.LimitLength(Mathf.Lerp(.34f, .56f, Mathf.SmoothStep(0, PlacementTime * .7f, elapsed))) + Vector3.Up * Mathf.Clamp(target.Y, .35f, 1.2f);
+        var progress = Mathf.SmoothStep(0, PlacementTime, elapsed);
+        var height = Mathf.Lerp(1.02f, Mathf.Clamp(target.Y, .43f, 1.20f), progress);
+        actor.CarryTarget = actor.GlobalPosition + direction.LimitLength(Mathf.Lerp(.34f, .46f, progress)) + Vector3.Up * height;
         actor.GestureAmount = 0;
     }
 

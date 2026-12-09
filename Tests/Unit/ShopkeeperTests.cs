@@ -121,7 +121,7 @@ public class RestockTests
         var item = Fixtures.Item(); item.Stock = 5; var state = Fixtures.Shop(item); state.Schema = 1;
         state.Revenue = 38; state.CostOfSales = 18; state.Sales = 1;
         var loaded = StoreState.Parse(state.Serialize());
-        Assert.True(loaded.MigratedFromStackedStock); Assert.Equal(6, loaded.Schema); Assert.Equal(1, loaded.Items[0].Stock); Assert.Equal(9072m, loaded.Cash);
+        Assert.True(loaded.MigratedFromStackedStock); Assert.Equal(7, loaded.Schema); Assert.Equal(1, loaded.Items[0].Stock); Assert.Equal(9072m, loaded.Cash);
         Assert.Equal(38m, loaded.Revenue); Assert.Equal(18m, loaded.CostOfSales); Assert.Equal(1, loaded.Sales);
         var nextLoad = StoreState.Parse(loaded.Serialize());
         Assert.Equal(9072m, nextLoad.Cash); Assert.False(nextLoad.MigratedFromStackedStock);
@@ -146,13 +146,14 @@ public class PersonPoseTests
     [Fact]
     public void IdleMotionIsSmallAsymmetricAndVariesBetweenPeople()
     {
-        Assert.NotEqual(PersonPose.Relaxed(1, 0), PersonPose.Relaxed(1, 1));
-        Assert.NotEqual(PersonPose.Relaxed(1, 0), PersonPose.Relaxed(5, 0));
+        const PersonTemperament temperament = PersonTemperament.Warm;
+        Assert.NotEqual(PersonPose.Relaxed(1, 0, temperament), PersonPose.Relaxed(1, 1, temperament));
+        Assert.NotEqual(PersonPose.Relaxed(1, 0, temperament), PersonPose.Relaxed(5, 0, temperament));
         for (var profile = 0; profile < 5; profile++) for (var n = 0; n < 1200; n++)
         {
-            var pose = PersonPose.Relaxed(n * .1f, profile);
-            Assert.InRange(pose.Body.Length(), 0, .015f);
-            Assert.InRange(pose.Torso.Length(), 0, .04f);
+            var pose = PersonPose.Relaxed(n * .1f, profile, temperament);
+            Assert.InRange(pose.Body.Length(), 0, .025f);
+            Assert.InRange(pose.Torso.Length(), 0, .041f);
             Assert.InRange(pose.Head.Length(), 0, .12f);
             Assert.InRange(pose.Smile, .09f, .20f);
             Assert.NotEqual(pose.LeftHand, pose.RightHand);
@@ -174,8 +175,39 @@ public class PersonPoseTests
         foreach (var extreme in new[] { shoulder, shoulder + Vector3.Down * 20, shoulder + Vector3.Up * 20 })
         {
             var arm = PersonPose.SolveArm(shoulder, elbow, wrist, extreme);
-            Assert.True(arm.Upper.IsFinite() && arm.Lower.IsFinite() && arm.Wrist.IsFinite());
+            Assert.True(arm.Upper.IsFinite() && arm.Lower.IsFinite() && arm.Forearm.IsFinite());
             Assert.InRange(Math.Abs(arm.Upper.Length() - 1), 0, .0001f);
+        }
+    }
+
+    [Theory]
+    [InlineData(-1f)] [InlineData(1f)]
+    public void ElbowsFlexTowardTheFrontThroughoutWalkingAndReaching(float side)
+    {
+        var shoulder = new Vector3(side * .16f, 1.35f, .02f);
+        var elbow = new Vector3(side * .25f, 1.13f, .02f);
+        var wrist = new Vector3(side * .24f, .93f, .084f);
+        var length = shoulder.DistanceTo(elbow) + elbow.DistanceTo(wrist);
+        for (var i = 0; i <= 160; i++)
+        {
+            var swing = ShopperMotion.ArmSwing(i * Mathf.Tau / 160, side < 0, holdingBag: false, energy: 1);
+            var direction = (new Vector3(side * .046f, -length, .022f) + swing).Normalized();
+            Verify(shoulder + direction * (length - .008f));
+        }
+        foreach (var target in new[] { new Vector3(side * .20f, 1f, .44f), new(side * .37f, 1.48f, .22f),
+            new(side * .16f, .72f, .47f), new(side * .22f, .96f, .35f) }) Verify(target);
+
+        void Verify(Vector3 target)
+        {
+            var arm = PersonPose.SolveArm(shoulder, elbow, wrist, target);
+            var upper = arm.Upper * (elbow - shoulder);
+            var lower = arm.Forearm * (wrist - elbow);
+            var elbowToHand = lower.Slide(upper.Normalized());
+            Assert.True(elbowToHand.Z > 0, $"Reverse elbow bend toward {target}.");
+            Assert.InRange(upper.AngleTo(lower), .025f, 2.51f);
+            var desired = PersonPose.OpenHand(Vector3.Up, Vector3.Back);
+            var fingers = (arm.Forearm * PersonPose.AlignWrist(arm, desired)) * new Vector3(0, -1, .08f).Normalized();
+            Assert.InRange(fingers.AngleTo(lower), 0, .501f);
         }
     }
 }
