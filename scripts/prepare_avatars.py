@@ -264,6 +264,30 @@ def scalp_texture():
     write_rgb_png(OUTPUT.parent / 'scalp_crop.png', np.repeat(np.uint8(close_crop[:, :, None]), 3, axis=2))
 
 
+def receding_hair_texture():
+    """A textured horseshoe with a soft, diffuse transition across the crown."""
+    path = OUTPUT.parent / 'receding_hair.png'
+    if path.exists():
+        return path.name
+    crop = np.asarray(Image.open(OUTPUT.parent / 'scalp_crop.png').convert('RGB'))
+    height, width = crop.shape[:2]
+    azimuth = np.arange(width)[None, :] * math.tau / (width - 1)
+    radius = np.linspace(0, 1, height)[:, None]
+    # Keep the rear band high enough to cover the back of the skull. Thin
+    # toward the crown and leave the forehead open.
+    forward = np.maximum(0, np.cos(azimuth))
+    edge = .40 + .63 * forward
+    edge += .010 * np.cos(azimuth * 13)
+    density = np.clip((radius - edge + .075) / .15, 0, 1)
+    front_limit = np.clip((1 - radius) / .18, 0, 1)
+    density *= 1 - (1 - front_limit) * forward ** 2
+    rng = np.random.default_rng(613)
+    scatter = rng.uniform(0, 1, (height, width))
+    alpha = np.uint8(np.clip(.50 + (density - scatter) * .88, 0, 1) * 255)
+    Image.fromarray(np.dstack((crop, alpha))).save(path)
+    return path.name
+
+
 def clean_scalp(avatar, texture, *, cast=False):
     """Remove the baked hair color from the skin atlas around the upper scalp."""
     prefix = 'matched_scalp_cast_' if cast else 'matched_scalp_'
@@ -445,18 +469,18 @@ def fitted_hair(avatar, glb, style, name):
     sweep = np.sin(signed_angle - part)
     strand_edges = (.75 + .55 * front) * np.sin(13 * azimuth + fitting[0]) + .46 * np.cos(23 * azimuth)
     if style == 'receding':
-        outline = 83 - (34 + 5 * fitting[2]) * front - 13 * temple - 11 * ear + 27 * back
+        outline = 92 - (33 + 4 * fitting[2]) * front - 8 * temple - 10 * ear + 25 * back
     elif style in ('short01', 'short02', 'short04'):
-        outline = 86 - (30 if style == 'short04' else 26) * front - 9 * ear + 20 * back
+        outline = 91 - (34 if style == 'short04' else 31) * front - 10 * ear + 24 * back
         outline += (5 if style == 'short01' else 2) * sweep * front
     elif style in ('ponytail01', 'braid01'):
-        outline = 90 - 28 * front - 7 * ear + 23 * back
+        outline = 93 - 31 * front - 9 * ear + 22 * back
         outline += (4 if style == 'ponytail01' else 7) * sweep * front
     else:
         if style == 'long01':
             outline = 88 - 33 * front - 11 * ear + 16 * back + 8 * sweep * front
         else:
-            outline = 87 - 31 * front - 14 * ear + 15 * back + 9 * sweep * front
+            outline = 91 - 35 * front - 14 * ear + 16 * back + 9 * sweep * front
     if style == 'bob01' and name != 'laura':
         outline -= 8 * np.exp(-((angle - 1.29) / .27) ** 2)
     if name == 'laura':
@@ -465,11 +489,11 @@ def fitted_hair(avatar, glb, style, name):
         strand_edges *= 1 - .78 * np.exp(-((angle - 1.29) / .33) ** 2)
     if name == 'marco':
         # A soft M at the forehead with more coverage at the nape.
-        outline = 83 - 33 * front - 12 * temple - 13 * ear + 28 * back
+        outline = 92 - 31 * front - 8 * temple - 10 * ear + 25 * back
         strand_edges *= .58
     if name == 'hazel':
         # A low, swept-back silhouette with a continuous nape behind each ear.
-        outline = 90 - 28 * front - 6 * ear + 23 * back
+        outline = 93 - 31 * front - 8 * ear + 22 * back
         outline += 4 * sweep * front
         strand_edges *= .48
     outline += strand_edges
@@ -530,6 +554,12 @@ def fitted_hair(avatar, glb, style, name):
         shell[:, :, 0] += np.sign(signed_angle) * rim * temple_edge * .004
         behind_ear = np.exp(-((angle - 2.0) / .30) ** 2)
         shell[:, :, 0] += np.sign(signed_angle) * rim * behind_ear * .008
+
+    if style in ('short01', 'short02', 'short04', 'receding'):
+        hem = np.clip((fractions - .72) / .28, 0, 1) ** 2
+        nape = np.clip((angle - 1.71) / .82, 0, 1)
+        shell[:, :, 1] -= hem * nape * (.025 if style == 'receding' else .020)
+        shell[:, :, 2] -= hem * nape * .004
 
     if style in ('bob01', 'long01'):
         # Build the longer back directly into the scalp surface. The sides clear
@@ -631,7 +661,7 @@ def fitted_hair(avatar, glb, style, name):
 
     weights = np.zeros((len(vertices), len(avatar.names)))
     weights[:, avatar.ids['head']] = 1
-    texture = 'scalp_crop.png' if style == 'receding' else 'scalp_strands.png'
+    texture = receding_hair_texture() if style == 'receding' else 'scalp_strands.png'
     flowing = style in ('long01', 'ponytail01', 'braid01')
     mesh = 'FlowingHair' if flowing else 'Hair'
     positions = np.array(vertices)
@@ -649,7 +679,13 @@ def fitted_hair(avatar, glb, style, name):
         shade = .85 + swept + .09 * side - .04 * fractions
         tone = np.r_[.86, shade.flatten()]
         colors = np.column_stack([tone, tone, tone, np.ones_like(tone)])
-    glb.mesh(mesh, positions, weights, np.array(uvs), faces, glb.material(mesh, texture), flowing=flowing, colors=colors)
+    thinning = style == 'receding'
+    if thinning:
+        uvs = [(i / sides, 1 - j / rows) for j in range(rows + 1) for i in range(sides + 1)]
+    material = glb.material(mesh, texture, alpha=thinning)
+    if thinning:
+        glb.doc['materials'][material]['alphaCutoff'] = .50
+    glb.mesh(mesh, positions, weights, np.array(uvs), faces, material, flowing=flowing, colors=colors)
 
 
 def separates(avatar, glb, outfit, name, shirt, pants):

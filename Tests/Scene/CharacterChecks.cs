@@ -142,7 +142,7 @@ internal static class CharacterChecks
             var material = surface.SurfaceGetMaterial(0) as StandardMaterial3D;
             var owner = look == CharacterCast.Owner;
             check(material?.AlbedoTexture != null && material.Transparency ==
-                (owner ? BaseMaterial3D.TransparencyEnum.AlphaScissor : BaseMaterial3D.TransparencyEnum.Disabled),
+                (owner || look.Hairstyle == "receding" ? BaseMaterial3D.TransparencyEnum.AlphaScissor : BaseMaterial3D.TransparencyEnum.Disabled),
                 $"{look.Asset} should use the intended hair material.");
             if (!owner)
                 check(surface.SurfaceGetArrays(0)[(int)Mesh.ArrayType.Color].AsColorArray().Length > 0,
@@ -181,7 +181,7 @@ internal static class CharacterChecks
         game.Camera.Fov = 15;
         foreach (var (angle, yaw, pitch) in new[] {
             ("front", .06f, .22f), ("three-quarter", .72f, .25f), ("profile", 1.45f, .23f), ("other-profile", 1.45f, .23f), ("rear-left", 2.48f, .36f),
-            ("back", Mathf.Pi, .32f), ("rear-right", -2.48f, .36f) })
+            ("back", Mathf.Pi, .32f), ("rear-right", -2.48f, .36f), ("crown", 2.60f, .90f) })
         {
             // Use the clear side of the room for both profiles.
             actor.Rotation = new(0, angle == "other-profile" ? 2.90f : 0, 0);
@@ -192,7 +192,7 @@ internal static class CharacterChecks
             var result = game.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(folder, angle + ".png"));
             if (result != Error.Ok) throw new IOException($"Could not capture {angle}. {result}");
         }
-        GD.Print($"HAIR_PREVIEW {actor.AppearanceAsset} angles=7");
+        GD.Print($"HAIR_PREVIEW {actor.AppearanceAsset} angles=8");
         await game.QuitCleanly();
     }
 

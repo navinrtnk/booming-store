@@ -34,6 +34,9 @@ public sealed class RivalTrade
     [JsonIgnore] public decimal Cash => NeighborhoodMarket.RivalOpeningReserve + NetProfit;
 }
 
+public readonly record struct UnitMarketInfo(decimal? Price, bool InStock, bool Used, decimal? GrossProfit,
+    decimal NextCost, int UnitsSold, RivalStore? Seller, decimal? RivalPrice, int RivalUnits, double? PurchaseChance, double? RivalChance);
+
 public static partial class NeighborhoodMarket
 {
     public const decimal RivalCostRate = .65m;
@@ -82,6 +85,28 @@ public static partial class NeighborhoodMarket
         return .10 * Math.Pow(.5, (markup - .10) / .10);
     }
 
+    internal static double ShelfPurchaseChance(Product product, decimal price, decimal? rivalPrice)
+    {
+        var ratio = (float)(price / product.Price);
+        var ordinary = Math.Clamp(.94f - Math.Max(0, ratio - .8f) * .7f, .04f, .98f);
+        return PurchaseChance(price, rivalPrice, ordinary);
+    }
+
+    public static UnitMarketInfo InspectUnit(StoreState state, Product product, StoreItem? display = null)
+    {
+        var market = state.Market ?? throw new InvalidOperationException("Unit comparisons require a neighborhood market.");
+        if (display != null && (!display.ForSale || display.Kind != product.Id || !state.Items.Contains(display))) display = null;
+        display ??= state.Items.Where(item => item.ForSale && item.Kind == product.Id)
+            .OrderByDescending(item => item.Stock > 0).ThenBy(item => item.Price).FirstOrDefault();
+        var stocked = display is { Stock: > 0 } ? display : null;
+        var rivalPrice = RivalPrice(market, product);
+        var ownerChance = stocked == null ? (double?)null : ShelfPurchaseChance(product, stocked.Price, rivalPrice);
+        var rivalChance = rivalPrice is { } offer ? RivalChance(state, product, offer, PlayerShelfPrice(state, product)) : (double?)null;
+        return new(display?.Price, stocked != null, display?.Used == true, stocked == null ? null : stocked.Price - stocked.UnitCost,
+            Quote(state, product), market.OwnerSales.GetValueOrDefault(product.Id), Seller(product), rivalPrice,
+            RivalUnits(market, product), ownerChance, rivalChance);
+    }
+
     public static void RecordSale(MarketProgress market, Product product)
     {
         var units = market.OwnerSales.GetValueOrDefault(product.Id) + 1;
@@ -96,9 +121,11 @@ public static partial class NeighborhoodMarket
 
     public static bool RivalOpen(double worldHours) => worldHours % 24 is >= OpeningHour and < ClosingHour;
 
-    public static double RivalPurchaseChance(StoreState state, bool playerOpen, Product product, decimal price)
+    public static double RivalPurchaseChance(StoreState state, bool playerOpen, Product product, decimal price) =>
+        RivalChance(state, product, price, playerOpen ? PlayerShelfPrice(state, product) : null);
+
+    private static double RivalChance(StoreState state, Product product, decimal price, decimal? cheapest)
     {
-        var cheapest = playerOpen ? PlayerShelfPrice(state, product) : null;
         var chance = RivalPurchaseChance(price, cheapest);
         var level = Seller(product) is { } rival ? state.Market?.RecordedTrade.GetValueOrDefault(rival)?.SalesLevel ?? 1 : 1;
         var assisted = SalesTraining.AssistedChance(chance, price, cheapest, level, .8, CustomerMood.Happy);

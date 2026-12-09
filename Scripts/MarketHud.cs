@@ -9,44 +9,75 @@ public partial class StoreHud
     private static readonly RivalStore[] Rivals = Enum.GetValues<RivalStore>();
     private Action? _refreshMarketDialog;
 
-    internal void ShowProductInfo(Product product)
+    internal void ShowProductInfo(Product product, StoreItem? display = null)
     {
         if (_game.State.Market == null) return;
         var (popup, body) = MarketDialog(product.Brand + " · " + product.Name);
         body.AddChild(Wrap(product.Description, 15));
-        var listings = new VBoxContainer();
-        body.AddChild(listings);
-        var quote = Label("", 17);
-        var suggestion = Wrap("", 14);
-        body.AddChild(quote);
-        body.AddChild(suggestion);
+        var rows = new VBoxContainer();
+        body.AddChild(rows);
+        var margin = Wrap("", 14);
+        var nextUnit = Wrap("", 22);
+        nextUnit.AddThemeFontOverride("font", new FontVariation { BaseFont = nextUnit.GetThemeFont("font"), VariationEmbolden = 0.7f });
+        var supplierRate = Wrap("", 14);
+        var preference = Wrap("", 14);
+        body.AddChild(margin);
+        body.AddChild(nextUnit);
+        body.AddChild(supplierRate);
+        body.AddChild(preference);
 
         void Refresh()
         {
             if (_game.State.Market is not { } market) { popup.QueueFree(); return; }
-            var offer = NeighborhoodMarket.RivalPrice(market, product);
-            Clear(listings);
+            var info = NeighborhoodMarket.InspectUnit(_game.State, product, display);
+            Clear(rows);
+            ReportRow(rows, true, 145, "Store", "Shelf price", "Lifetime units");
+            var shelfPrice = info.Price is { } price ? $"${price:N2}" : "No display";
+            if (info.Price != null && !info.InStock) shelfPrice += " · empty";
+            if (info.InStock && info.Used) shelfPrice += " · used";
+            ReportRow(rows, false, 145, "Your shop", shelfPrice, info.UnitsSold.ToString("N0"));
             foreach (var rival in Rivals)
+                ReportRow(rows, false, 145, NeighborhoodMarket.Name(rival),
+                    info.Seller == rival && info.RivalPrice is { } rivalPrice ? $"${rivalPrice:N2}" : "Not listed",
+                    (info.Seller == rival ? info.RivalUnits : 0).ToString("N0"));
+
+            margin.Text = info.GrossProfit switch
             {
-                var soldHere = NeighborhoodMarket.Seller(product) == rival && offer != null;
-                var price = soldHere && offer is { } shelfPrice ? $"${shelfPrice:N2}" : "Not listed";
-                listings.AddChild(MarketCard($"{NeighborhoodMarket.Name(rival)}   {price}", 15));
-            }
-            var supplierQuote = NeighborhoodMarket.Quote(_game.State, product);
-            quote.Text = $"Your next unit   ${supplierQuote:N2}  ({NeighborhoodMarket.SupplierRate(market, product):P0} of ${product.Price:N2} retail)";
-            if (offer is { } rivalPrice)
+                > 0 => $"Current gross profit per unit  ${info.GrossProfit:N2}",
+                < 0 => $"Current gross loss per unit  ${-info.GrossProfit:N2}",
+                0 => "Current gross profit per unit  $0.00",
+                _ => "Current gross profit per unit  No stock"
+            };
+            nextUnit.Text = $"Next unit from supplier  ${info.NextCost:N2}";
+            supplierRate.Text = $"{NeighborhoodMarket.SupplierRate(market, product):P0} of suggested retail";
+            if (market.LeadingModels.Contains(product.Id))
+                supplierRate.Text += " · Includes a 3-point model sales lead discount.";
+
+            preference.Text = "Customer preference by price\n" + DescribeUnitPrices(info);
+            if (info.PurchaseChance is { } chance)
             {
-                var target = NeighborhoodMarket.RoundMoney(rivalPrice * .95m);
-                var margin = target - supplierQuote;
-                suggestion.Text = $"Price 5% below rival at ${target:N2} · ${Math.Abs(margin):N2} {(margin >= 0 ? "gross profit" : "loss")} on the next unit.";
+                preference.Text += $"\nEstimated chance of buying after browsing   Your shop {chance:P0}";
+                if (info.RivalChance is { } rivalChance && info.Seller is { } competitor)
+                    preference.Text += $" · {NeighborhoodMarket.Name(competitor)} {rivalChance:P0}";
+                preference.Text += "\nEstimates assume both stores are open. Mood and offers can change the result.";
             }
-            else suggestion.Text = "Neither rival stocks this model. Your price is compared with the suggested retail price.";
-            if (market.LeadingModels.Contains(product.Id)) suggestion.Text += "\nModel sales lead earned a 3-point supplier discount.";
         }
 
         Refresh();
         WatchMarketDialog(popup, Refresh);
-        popup.PopupCentered(new(570, 245));
+        popup.PopupCentered(new(655, 380));
+    }
+
+    private static string DescribeUnitPrices(UnitMarketInfo info)
+    {
+        if (info.RivalPrice is not { } rivalPrice || info.Seller is not { } seller)
+            return "Neither rival lists this model.";
+        var rival = NeighborhoodMarket.Name(seller);
+        if (!info.InStock || info.Price is not { } price)
+            return $"Your shop has no stock to compare with {rival}.";
+        if (price == rivalPrice) return $"Price tie with {rival}.";
+        var cheaperStore = price < rivalPrice ? "Your shop" : rival;
+        return $"{cheaperStore} has the lower price by ${Math.Abs(price - rivalPrice):N2}.";
     }
 
     internal void ShowSalesOverview()
@@ -150,7 +181,9 @@ public partial class StoreHud
         return rows;
     }
 
-    private static void ReportRow(VBoxContainer rows, bool heading, params string[] values)
+    private static void ReportRow(VBoxContainer rows, bool heading, params string[] values) => ReportRow(rows, heading, 104, values);
+
+    private static void ReportRow(VBoxContainer rows, bool heading, int columnWidth, params string[] values)
     {
         var card = new PanelContainer();
         var shade = rows.GetChildCount() % 2 == 0 ? new Color("e9edf4") : Paper;
@@ -162,7 +195,7 @@ public partial class StoreHud
         {
             var cell = Label(values[i], heading ? 13 : 14, heading ? Paper : Ink);
             if (i == 0) cell.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-            else { cell.CustomMinimumSize = new(104, 0); cell.HorizontalAlignment = HorizontalAlignment.Center; }
+            else { cell.CustomMinimumSize = new(columnWidth, 0); cell.HorizontalAlignment = HorizontalAlignment.Center; }
             cell.TooltipText = values[i];
             row.AddChild(cell);
         }

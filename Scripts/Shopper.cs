@@ -384,10 +384,8 @@ public partial class Shopper : PersonActor
     {
         if (item.Stock <= 0 || Morale.Mood == CustomerMood.Disappointed) return 0;
         var price = PriceFor(item);
-        var ratio = (float)(price / item.Product.Price);
-        var ordinary = Mathf.Clamp(.94f - Math.Max(0, ratio - .8f) * .7f, .04f, .98f);
         var nearby = ComparisonPrice(item);
-        var chance = NeighborhoodMarket.PurchaseChance(price, nearby, ordinary);
+        var chance = NeighborhoodMarket.ShelfPurchaseChance(item.Product, price, nearby);
         if (price < item.Price && (nearby == null || price <= nearby * 1.08m))
             chance += (1 - chance) * .12 * Morale.Value;
         var pitch = _pitchedModel == item.Kind ? _pitchLevel : 0;

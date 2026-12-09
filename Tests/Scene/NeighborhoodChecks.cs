@@ -73,6 +73,20 @@ internal static class NeighborhoodChecks
         var targetPrice = NeighborhoodMarket.RoundMoney(offer * .95m);
         game.SetPrice(targetPrice);
         check(item.Price == targetPrice && item.Price > item.UnitCost, "The starter price should support a profitable undercut.");
+        game.Hud.ShowProductInfo(tv, item);
+        var unitDialog = game.Hud.FindChildren("*", "AcceptDialog", true, false).OfType<AcceptDialog>().Single();
+        var infoLabels = unitDialog.FindChildren("*", "Label", true, false).OfType<Label>().Select(label => label.Text).ToArray();
+        check(infoLabels.Any(label => label.Contains($"Current gross profit per unit  ${targetPrice - item.UnitCost:N2}")) &&
+            infoLabels.Any(label => label.Contains("Lifetime units")) &&
+            infoLabels.Any(label => label.Contains("Estimated chance of buying after browsing") && label.Contains("Volt & Vision")),
+            "Unit info should show the selected stock margin, lifetime sales, and both purchase estimates.");
+        var nextUnit = unitDialog.FindChildren("*", "Label", true, false).OfType<Label>()
+            .Single(label => label.Text.StartsWith("Next unit from supplier"));
+        check(nextUnit.GetThemeFontSize("font_size") >= 22 &&
+            nextUnit.GetThemeFont("font") is FontVariation { VariationEmbolden: > 0 },
+            "The next-unit supplier price should be larger and bold.");
+        unitDialog.QueueFree();
+        await frame();
         var alert = (Control)game.Hud.FindChild("MarketNewsAlert", true, false);
         NeighborhoodMarket.RecordPriceChoice(state, tv, wonByPlayer: true);
         game.Hud.RefreshStats();

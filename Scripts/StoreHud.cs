@@ -397,7 +397,7 @@ public partial class StoreHud : CanvasLayer
             var button = Button($"Place ${NeighborhoodMarket.Quote(_game.State, p):N2}", () => _game.BeginPlace(product.Id), "Buy one unit and place it");
             button.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
             row.AddChild(button);
-            if (p.Merchandise && _game.State.Market != null) row.AddChild(Button("Info", () => ShowProductInfo(product), "Compare exact model prices and supplier cost"));
+            if (p.Merchandise && _game.State.Market != null) row.AddChild(Button("Info", () => ShowProductInfo(product), "View model profit, sales and price preference"));
         }
     }
     public void RefreshInspector()
@@ -509,7 +509,7 @@ public partial class StoreHud : CanvasLayer
                 if (NeighborhoodMarket.RivalPrice(_game.State, item.Product) is { } rival)
                     _game.SetPrice(NeighborhoodMarket.RoundMoney(rival * .95m));
             }));
-        _inspector.AddChild(Button("Compare prices", () => ShowProductInfo(item.Product)));
+        _inspector.AddChild(Button("Product info", () => ShowProductInfo(item.Product, item)));
     }
     private Button EditButton(string text, Action action) { var b = Button(text, action); b.Disabled = !_game.Editing; return b; }
     private void Swatches()

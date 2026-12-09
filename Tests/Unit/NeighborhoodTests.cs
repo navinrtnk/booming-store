@@ -6,6 +6,72 @@ namespace BoomingStore.Tests;
 public class NeighborhoodTests
 {
     [Fact]
+    public void UnitInfoUsesPaidCostAndCountsSettledSalesByModel()
+    {
+        var product = Catalog.Get("tv43");
+        var state = new StoreState { Market = new() };
+        var item = new StoreItem { Kind = product.Id, ForSale = true, Price = 420, PaidCost = 350 };
+        state.Items.Add(item);
+        var checkout = new StoreTrading(state);
+        Assert.True(checkout.TryReserve(7, item, 405));
+        Assert.Equal(0, NeighborhoodMarket.InspectUnit(state, product).UnitsSold);
+        Assert.Null(NeighborhoodMarket.InspectUnit(state, product).GrossProfit);
+        Assert.NotNull(checkout.Checkout(7));
+        item.RestockNew();
+
+        var info = NeighborhoodMarket.InspectUnit(state, product, item);
+        Assert.Equal(70m, info.GrossProfit);
+        Assert.Equal(1, info.UnitsSold);
+        Assert.Equal(6, info.RivalUnits);
+        Assert.Equal(NeighborhoodMarket.Quote(state, product), info.NextCost);
+        Assert.True(info.PurchaseChance > info.RivalChance);
+        item.Used = true;
+        item.Price = item.UnitCost;
+        Assert.Equal(0m, NeighborhoodMarket.InspectUnit(state, product, item).GrossProfit);
+    }
+
+    [Fact]
+    public void CatalogInfoUsesTheCheapestInStockDisplayAndRespectsDelisting()
+    {
+        var product = Catalog.Get("tv43");
+        var state = new StoreState { Market = new() };
+        var empty = new StoreItem { Kind = product.Id, ForSale = true, Price = 200, Stock = 0 };
+        var stocked = new StoreItem { Kind = product.Id, ForSale = true, Price = 570, PaidCost = 590 };
+        state.Items.AddRange([empty, stocked]);
+
+        var info = NeighborhoodMarket.InspectUnit(state, product);
+        Assert.Equal(570m, info.Price);
+        Assert.Equal(-20m, info.GrossProfit);
+        Assert.True(info.PurchaseChance < info.RivalChance);
+        Assert.Null(NeighborhoodMarket.InspectUnit(state, product, empty).PurchaseChance);
+
+        state.Market.Listings[product.Id] = new() { Delisted = true };
+        info = NeighborhoodMarket.InspectUnit(state, product);
+        Assert.Null(info.RivalPrice);
+        Assert.Null(info.RivalChance);
+        Assert.Equal(6, info.RivalUnits);
+        Assert.NotNull(info.PurchaseChance);
+    }
+
+    [Fact]
+    public void SelectedDisplayUsesItsOwnPriceAndCost()
+    {
+        var product = Catalog.Get("tv43");
+        var state = new StoreState { Market = new() };
+        var lower = new StoreItem { Kind = product.Id, ForSale = true, Price = 410, PaidCost = 350 };
+        var selected = new StoreItem { Kind = product.Id, ForSale = true, Price = 490, PaidCost = 430 };
+        state.Items.AddRange([lower, selected]);
+
+        Assert.Equal(410m, NeighborhoodMarket.InspectUnit(state, product).Price);
+        var specific = NeighborhoodMarket.InspectUnit(state, product, selected);
+        Assert.Equal(490m, specific.Price);
+        Assert.Equal(60m, specific.GrossProfit);
+
+        state.Items.Remove(selected);
+        Assert.Equal(410m, NeighborhoodMarket.InspectUnit(state, product, selected).Price);
+    }
+
+    [Fact]
     public void OnlyTwoSharedModelsCanStartAtFivePercentBelowWithProfit()
     {
         var state = new StoreState { Market = new(), KeeperX = 0 };
