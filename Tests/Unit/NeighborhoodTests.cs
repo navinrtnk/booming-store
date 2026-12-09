@@ -210,6 +210,19 @@ public class NeighborhoodTests
     }
 
     [Theory]
+    [InlineData(8.75, 9.0, 0, true)]
+    [InlineData(9.0, 9.25, 120, true)]
+    [InlineData(20.75, 21.0, 120, false)]
+    [InlineData(21.0, 21.25, 0, false)]
+    public void PayrollAndShowroomUseTheSameOperatingHours(double previousHour, double hour, int wages, bool showroomOpen)
+    {
+        var state = new StoreState { Market = new(), WorldHours = hour };
+        NeighborhoodMarket.AdvanceRivals(state, previousHour);
+        Assert.Equal(showroomOpen, NeighborhoodMarket.RivalOpen(hour));
+        Assert.All(state.Market.RecordedTrade.Values, ledger => Assert.Equal(wages, ledger.Wages));
+    }
+
+    [Theory]
     [InlineData(0, 1, 0)]
     [InlineData(20_000, 2, 0)]
     [InlineData(50_000, 3, 3000)]

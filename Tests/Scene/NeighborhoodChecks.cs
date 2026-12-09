@@ -75,10 +75,21 @@ internal static class NeighborhoodChecks
         check(alert.Visible && alert.Modulate.A < .5f, "The neighborhood alert should slide in from a faded state.");
         for (var i = 0; i < 60 && alert.Modulate.A < .95f; i++) await frame();
         check(alert.Visible && alert.Modulate.A >= .95f, $"The neighborhood alert did not animate in. Visible={alert.Visible}, alpha={alert.Modulate.A:F2}");
+        game.Hud.ToggleChrome();
+        check(!alert.Visible, "Compact UI must hide an active news alert.");
+        NeighborhoodMarket.RecordPriceChoice(state, tv, wonByPlayer: false);
+        game.Hud.RefreshStats();
+        game.Hud.ToggleChrome();
+        check(!alert.Visible, "Restoring the HUD should not replay alerts received in compact mode.");
+        var compactNews = state.Market!.News.Last().Headline;
+        game.Hud.ShowNews();
         game.Hud.ShowNews();
         await frame();
-        check(game.Hud.FindChild("NewsHistory", true, false)?.FindChildren("*", "Label", true, false)
-            .OfType<Label>().Any(label => label.Text.Contains("better price")) == true, "News history did not show the shopper alert.");
+        var newsWindows = game.Hud.FindChildren("*", "AcceptDialog", true, false).OfType<AcceptDialog>()
+            .Where(window => window.Title == "Neighborhood news").ToArray();
+        check(newsWindows.Length == 1, "Opening News twice must keep one history window.");
+        check(newsWindows.Single().FindChildren("*", "Label", true, false).OfType<Label>().Any(label => label.Text == compactNews),
+            "News history did not preserve the alert received in compact mode.");
         foreach (var dialog in game.Hud.FindChildren("*", "AcceptDialog", true, false)) dialog.QueueFree();
         await frame();
         game.ToggleOpen();

@@ -55,7 +55,8 @@ public static partial class NeighborhoodMarket
 {
     internal const int NewsLimit = 200;
     internal const decimal RivalOpeningReserve = 30_000;
-    private const decimal QuarterWages = 2 * Payroll.HourlyRate / 4;
+    private const int OpeningHour = 9, ClosingHour = 21, QuartersPerHour = 4, QuartersPerDay = 24 * QuartersPerHour;
+    private const decimal QuarterWages = 2 * Payroll.HourlyRate / QuartersPerHour;
     private const decimal ExperiencedHireCost = 3_000m;
     private static readonly RivalStore[] RivalStores = Enum.GetValues<RivalStore>();
     private static readonly Product[] RivalProducts = Catalog.Products.Where(p => Seller(p) != null).ToArray();
@@ -75,9 +76,9 @@ public static partial class NeighborhoodMarket
                 Seller(Catalog.Get(model.Key)) == pair.Key && model.Value != null && model.Value.IsValid(today))) &&
         market.Listings != null && market.Listings.Count <= RivalProducts.Length && market.Listings.All(pair =>
             Catalog.Contains(pair.Key) && Seller(Catalog.Get(pair.Key)) != null && pair.Value is { } listing && listing.Price >= 0 &&
-            listing.Price <= 99999 && listing.SignalDay >= -1 && listing.SignalDay <= today && listing.PriceSamples is >= 0 and <= 96 &&
+            listing.Price <= 99999 && listing.SignalDay >= -1 && listing.SignalDay <= today && listing.PriceSamples is >= 0 and <= QuartersPerDay &&
             listing.PlayerPriceTotal >= 0 && listing.PlayerPriceTotal <= listing.PriceSamples * 99999m &&
-            listing.LastPriceSample >= -1 && listing.LastPriceSample < ((long)today + 1) * 96 &&
+            listing.LastPriceSample >= -1 && listing.LastPriceSample < ((long)today + 1) * QuartersPerDay &&
             listing.PlayerUnits >= 0 && listing.RivalUnits >= 0 && listing.LostToPlayer >= 0 && listing.LostToRival >= 0 && listing.UncompetitiveDays is >= 0 and <= 7) &&
         market.News != null && market.News.Count <= NewsLimit && market.News.All(news => news != null && news.Id > 0 && news.Id < int.MaxValue &&
             news.Day >= 0 && news.Day <= today && Enum.IsDefined(news.Rival) && Enum.IsDefined(news.Kind) &&
@@ -135,7 +136,7 @@ public static partial class NeighborhoodMarket
     public static void ObserveCompetition(StoreState state)
     {
         if (state.Market is not { } market || !RivalOpen(state.WorldHours)) return;
-        var sample = (long)(state.WorldHours * 4);
+        var sample = (long)(state.WorldHours * QuartersPerHour);
         if (market.LastSample == sample) return;
         market.LastSample = sample;
         var day = StoreClock.CalendarDay(state);
@@ -154,8 +155,8 @@ public static partial class NeighborhoodMarket
     public static void AdvanceRivals(StoreState state, double previousHour, bool simulateSkippedHours = false)
     {
         if (state.Market is not { } market || state.WorldHours <= previousHour) return;
-        var previousQuarter = (long)(previousHour * 4);
-        var currentQuarter = (long)(state.WorldHours * 4);
+        var previousQuarter = (long)(previousHour * QuartersPerHour);
+        var currentQuarter = (long)(state.WorldHours * QuartersPerHour);
         if (previousQuarter == currentQuarter) return;
         var today = StoreClock.CalendarDay(state);
         foreach (var rival in RivalStores)
@@ -163,18 +164,19 @@ public static partial class NeighborhoodMarket
             var trade = Trade(market, rival);
             for (var day = (int)(previousHour / 24); day <= today; day++)
             {
-                var firstQuarter = (long)day * 96;
-                var staffedEnd = firstQuarter + 84;
-                var staffedStart = firstQuarter + 36;
-                var quarters = Math.Min(currentQuarter, staffedEnd) - Math.Max(previousQuarter, staffedStart);
+                var firstQuarter = (long)day * QuartersPerDay;
+                var staffedStart = firstQuarter + OpeningHour * QuartersPerHour;
+                var staffedEnd = firstQuarter + ClosingHour * QuartersPerHour;
+                var start = Math.Max(previousQuarter, staffedStart);
+                var end = Math.Min(currentQuarter, staffedEnd);
+                var quarters = end - start;
                 if (quarters > 0)
                 {
                     var row = trade.Finances.ForDay(day);
-                    var scheduled = Math.Min(currentQuarter - staffedStart, staffedEnd - staffedStart) * QuarterWages;
+                    var scheduled = (end - staffedStart) * QuarterWages;
                     var due = Math.Min(quarters * QuarterWages, scheduled - row.Wages);
                     if (due > 0) { trade.Wages += due; row.Wages += due; row.WagesPaid += due; }
-                    if (simulateSkippedHours) SimulateRivalSales(market, trade, rival, day,
-                        Math.Max(previousQuarter, staffedStart) + 1, Math.Min(currentQuarter, staffedEnd));
+                    if (simulateSkippedHours) SimulateRivalSales(market, trade, rival, day, start + 1, end);
                 }
                 if (day >= today || trade.Finances.Days.GetValueOrDefault(day)?.Rent > 0) continue;
                 var rent = rival == RivalStore.Electronics ? 750m : 600m;
@@ -195,7 +197,7 @@ public static partial class NeighborhoodMarket
         for (var quarter = start; quarter <= end; quarter++)
         {
             var random = new Random(unchecked((int)quarter * 104729 + (int)rival * 103));
-            var afternoon = quarter % 96 >= 48;
+            var afternoon = quarter % QuartersPerDay >= 12 * QuartersPerHour;
             var chance = afternoon ? .85 : .55;
             if (random.NextDouble() < chance + (1 - chance) * .035 * (trade.SalesLevel - 1))
                 SettleRivalCheckout(market, trade, day, [offers[random.Next(offers.Length)]]);

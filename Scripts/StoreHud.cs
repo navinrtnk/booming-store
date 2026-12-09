@@ -188,7 +188,7 @@ public partial class StoreHud : CanvasLayer
     }
     private void UpdatePanels(bool animate = true)
     {
-        if (Compact) _newsAlert.Hide();
+        if (Compact) HideNewsAlert();
         foreach (var control in _root.GetChildren().OfType<Control>())
         {
             if (control == _panels[0] || control == _newsAlert) continue;

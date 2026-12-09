@@ -47,35 +47,33 @@ public partial class StoreHud
     {
         var market = _game.State.Market;
         _newsButton.Visible = market != null;
-        var newest = market?.News.LastOrDefault()?.Id ?? 0;
+        var entries = market?.News;
+        var newest = entries is { Count: > 0 } ? entries[^1].Id : 0;
         if (market != _newsMarket)
         {
             _newsMarket = market;
             _lastNews = newest;
-            _newsAnimation?.Kill();
-            _newsAlert.Hide();
+            HideNewsAlert();
             RefreshNewsHistory();
             return;
         }
-        if (market == null || newest <= _lastNews) return;
-        RefreshNewsHistory();
-        if (Compact || _newsHistory is { Visible: true }) { _lastNews = newest; return; }
-
-        var pending = market.News.Where(news => news.Id > _lastNews).ToArray();
-        var first = pending[0];
+        if (entries == null || newest <= _lastNews) return;
+        var unreadFrom = _lastNews;
         _lastNews = newest;
-        _newsTitle.Text = first.Headline;
-        _newsDetail.Text = pending.Length == 1 ? first.Detail : $"{first.Detail}\n+{pending.Length - 1} more in News";
+        RefreshNewsHistory();
+        if (Compact || _newsHistory is { Visible: true }) return;
 
-        _newsAnimation?.Kill();
+        var index = entries.FindIndex(news => news.Id > unreadFrom);
+        var first = entries[index];
+        var remaining = entries.Count - index - 1;
+        _newsTitle.Text = first.Headline;
+        _newsDetail.Text = remaining == 0 ? first.Detail : $"{first.Detail}\n+{remaining} more in News";
+
         _newsAlert.OffsetLeft = AlertLeft + 54;
         _newsAlert.OffsetRight = AlertRight + 54;
         _newsAlert.Modulate = new Color(1, 1, 1, 0);
         _newsAlert.Show();
-        var tween = _newsAnimation = CreateTween().SetParallel().SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
-        tween.TweenProperty(_newsAlert, "offset_left", AlertLeft, .27);
-        tween.TweenProperty(_newsAlert, "offset_right", AlertRight, .27);
-        tween.TweenProperty(_newsAlert, "modulate:a", 1f, .23);
+        var tween = AnimateNewsAlert(0, 1, .27, .23, Tween.EaseType.Out);
         tween.Chain().TweenInterval(5.5);
         tween.Chain().TweenCallback(Callable.From(DismissNewsAlert));
     }
@@ -83,16 +81,33 @@ public partial class StoreHud
     private void DismissNewsAlert()
     {
         if (!_newsAlert.Visible) return;
+        AnimateNewsAlert(42, 0, .20, .20, Tween.EaseType.In).Finished += () =>
+        {
+            _newsAnimation = null;
+            _newsAlert.Hide();
+        };
+    }
+
+    private Tween AnimateNewsAlert(float slide, float opacity, double slideTime, double fadeTime, Tween.EaseType easing)
+    {
         _newsAnimation?.Kill();
-        var tween = _newsAnimation = CreateTween().SetParallel().SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.In);
-        tween.TweenProperty(_newsAlert, "offset_left", AlertLeft + 42, .20);
-        tween.TweenProperty(_newsAlert, "offset_right", AlertRight + 42, .20);
-        tween.TweenProperty(_newsAlert, "modulate:a", 0f, .20);
-        tween.Finished += _newsAlert.Hide;
+        var tween = _newsAnimation = CreateTween().SetParallel().SetTrans(Tween.TransitionType.Cubic).SetEase(easing);
+        tween.TweenProperty(_newsAlert, "offset_left", AlertLeft + slide, slideTime);
+        tween.TweenProperty(_newsAlert, "offset_right", AlertRight + slide, slideTime);
+        tween.TweenProperty(_newsAlert, "modulate:a", opacity, fadeTime);
+        return tween;
+    }
+
+    private void HideNewsAlert()
+    {
+        _newsAnimation?.Kill();
+        _newsAnimation = null;
+        _newsAlert.Hide();
     }
 
     internal void ShowNews()
     {
+        if (_newsHistory is { Visible: true }) return;
         var (popup, body) = MarketDialog("Neighborhood news");
         _newsHistory = popup;
         _newsRows = ReportPage(body, "NewsHistory");

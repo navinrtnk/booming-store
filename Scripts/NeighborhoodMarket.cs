@@ -94,7 +94,7 @@ public static partial class NeighborhoodMarket
         Seller(product) == null ? 0 : OpeningUnits(product) + market.RivalSales.GetValueOrDefault(product.Id);
     private static int OpeningUnits(Product product) => product.Id is "tv43" or "sofa" ? 6 : 12;
 
-    public static bool RivalOpen(double worldHours) => worldHours % 24 is >= 9 and < 21;
+    public static bool RivalOpen(double worldHours) => worldHours % 24 is >= OpeningHour and < ClosingHour;
 
     public static double RivalPurchaseChance(StoreState state, bool playerOpen, Product product, decimal price)
     {

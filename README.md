@@ -8,7 +8,19 @@ Start with a TV, a sofa, or a mix of both. Set your prices, lay out the shop the
 
 Check what the shops next door charge before you set your price. Sell enough of a model or brand and your supplier may offer you a better deal. Rivals watch their margins too. They can cut prices, train or hire sales staff, and drop products they can no longer sell profitably.
 
-Use **Overview** to see what you earned and spent over a day, week, or month. **News** keeps a record of price changes and shoppers won or lost. [See the finance dashboard and news alerts](docs/SCREENSHOTS.md).
+## Store finances
+
+Use **Overview** to check revenue, profit, and cash flow across a day, week, or month. The report shows how much went to stock, fixtures, wages, and rent.
+
+![Store Overview showing revenue, profit, cash flow, and a breakdown of costs](docs/screenshots/finances.png)
+
+## Neighborhood news
+
+An alert slides in when a rival changes prices or when a shopper finds a better deal. Open **News** to catch up on anything you missed.
+
+![A rival price alert in the lower-right corner of the showroom](docs/screenshots/news-alert.png)
+
+[See checkout and the news history in the screenshot gallery](docs/SCREENSHOTS.md).
 
 ## Play locally
 
